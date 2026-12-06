@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="description" content="Dreambreakers - Hellomouse Games">
+    <meta name="author" content="Bowserinator">
+    <meta property="og:title" content="Dreambreakers - Hellomouse Games">
+    <meta property="og:description" content="2-4 player medieval board game of dreams, clashes, and the Sun Token.">
+    <meta property="og:image" content="/dreambreakers/img/thumbnail.jpg">
+    <title>Dreambreakers</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700;800&family=Lora:ital,wght@0,400;0,500;0,600;0,700;1,400&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="/shared/css/index.css">
+    <link rel="stylesheet" href="css/index.css">
+    <script src="/shared/js/index.js" defer></script>
+    <script src="js/game.js" type="module"></script>
+</head>
+<body>
+    <nav class="top-nav" aria-label="Utility navigation">
+        <button id="rules-btn" type="button" class="top-nav__link">Rules</button>
+        <span class="top-nav__sep" aria-hidden="true">|</span>
+        <a href="/" target="_blank" rel="noopener" class="top-nav__link">More Games</a>
+        <span class="top-nav__sep" aria-hidden="true">|</span>
+        <button id="mute-btn" type="button" class="top-nav__link" aria-label="Mute audio">Sound On</button>
+    </nav>
+
+    <div id="disconnect-banner" class="disconnect-banner" role="alert" hidden>Disconnected from server</div>
+    <div id="error-banner" class="error-banner" role="alert" hidden>
+        <span id="error-banner-text"></span>
+        <button id="error-banner-close" type="button">Dismiss</button>
+    </div>
+    <div id="toast-stack" class="toast-stack" aria-live="polite"></div>
+
+    <main id="loading-screen" class="loading-screen">
+        <div class="loading-screen__title">Dreambreakers</div>
+        <p class="loading-screen__sub">Connecting...</p>
+    </main>
+
+    <main id="lobby" class="lobby" hidden>
+        <div class="lobby__inner">
+            <header class="lobby__header">
+                <svg class="lobby__crest" viewBox="0 0 360 44" aria-hidden="true">
+                    <path d="M16 24 L132 24 L154 11 L180 4 L206 11 L228 24 L344 24" fill="none" stroke="#222428" stroke-width="2"></path>
+                    <polygon points="180,9 187,23 180,37 173,23" fill="#a32222"></polygon>
+                    <rect x="12" y="21" width="6" height="6" fill="#a32222"></rect>
+                    <rect x="342" y="21" width="6" height="6" fill="#a32222"></rect>
+                </svg>
+                <h1 class="lobby__title">Dreambreakers</h1>
+            </header>
+
+            <div class="lobby__grid">
+                <section class="sheet lobby__panel" aria-label="Player list">
+                    <div>
+                        <div class="sheet__head">
+                            <h2 id="lobby-players-heading">Players (0/4)</h2>
+                            <button id="add-bot-btn" type="button" class="btn-light" hidden>Add Bot</button>
+                        </div>
+                        <ul id="lobby-players" class="player-list"></ul>
+                    </div>
+
+                    <form id="name-form" class="name-form">
+                        <label for="username-input">Name</label>
+                        <input id="username-input" type="text" maxlength="16" pattern="[A-Za-z0-9_]+" autocomplete="off">
+                        <button type="submit" class="btn-light">Save</button>
+                    </form>
+                </section>
+
+                <section class="sheet lobby__panel lobby__towers" aria-label="Tower selection map">
+                    <div class="sheet__head">
+                        <h2>Towers</h2>
+                    </div>
+                    <div class="tower-map">
+                        <img src="img/board.jpg" alt="Dreambreakers board tower map" draggable="false">
+                        <div id="tower-slots"></div>
+                    </div>
+                </section>
+            </div>
+
+            <div class="sheet invite-bar" id="invite-bar">
+                <input id="invite" class="invite-bar__input" type="text" readonly aria-label="Invite link">
+                <button id="copy-link" type="button" class="btn-light" style="height: 35px">Copy Link</button>
+            </div>
+
+            <div class="lobby__start">
+                <button id="start-game-btn" type="button" class="btn-primary btn-start" data-start="true" disabled>Start Game</button>
+                <p id="lobby-wait-text" class="lobby__wait" hidden>Waiting for host to start.</p>
+            </div>
+        </div>
+    </main>
+
+    <section id="game" class="tabletop" hidden aria-label="Tabletop">
+        <div id="viewport" class="viewport">
+            <div id="world" class="world">
+                <div class="board-frame">
+                    <img src="img/board.jpg" alt="Dreambreakers game board" draggable="false">
+                </div>
+                <div id="decks-layer"></div>
+                <div id="opponents-layer"></div>
+                <svg id="debug-graph" class="debug-graph" viewBox="0 0 2000 2000" hidden></svg>
+                <div id="spots-layer"></div>
+                <div id="towers-status-layer"></div>
+                <div id="sun-center-layer"></div>
+                <div id="targets-layer"></div>
+                <div id="pieces-layer"></div>
+                <div id="explosion-layer"></div>
+            </div>
+
+            <div class="camera-controls panel" aria-label="Camera controls">
+                <button id="cam-zoom-in" type="button" class="cam-btn" aria-label="Zoom in">+</button>
+                <button id="cam-zoom-out" type="button" class="cam-btn" aria-label="Zoom out">-</button>
+                <button id="cam-fit" type="button" class="cam-btn" aria-label="Reset camera view" title="Fit board">Fit</button>
+                <button id="cam-me" type="button" class="cam-btn cam-btn--accent" aria-label="Center camera on my castle" title="Center on me">Me</button>
+            </div>
+        </div>
+
+        <aside class="leaderboard panel" aria-label="Turn order">
+            <div class="leaderboard__head">
+                <span id="phase-turn-label">Phase A, Turn 1</span>
+                <span id="turn-timer-label" class="tabular">45s</span>
+            </div>
+            <div class="timer-track">
+                <div id="turn-timer-bar" class="timer-fill"></div>
+            </div>
+            <ul id="leaderboard-list" class="leaderboard__list"></ul>
+        </aside>
+
+        <div class="hud-scrim" aria-hidden="true"></div>
+
+        <div class="hud" aria-label="Player hand and actions">
+            <div id="hud-timer" class="hud__timer panel">
+                <div class="hud__timer-head">
+                    <span id="hud-phase-turn-label">Phase A, Turn 1</span>
+                    <span id="hud-turn-timer-label" class="tabular">45s</span>
+                </div>
+                <div class="timer-track">
+                    <div id="hud-turn-timer-bar" class="timer-fill"></div>
+                </div>
+            </div>
+            <div id="hud-actions" class="hud__actions"></div>
+            <div class="hud__strip">
+                <div id="hud-sun-slot" class="hud__sun"></div>
+                <div id="hud-dreams" class="hud__dreams"></div>
+                <div id="hud-abilities" class="hud__abilities"></div>
+            </div>
+        </div>
+
+        <div class="log-chat-wrap">
+            <div id="log-chat-panel" class="log-chat panel" hidden>
+                <div class="log-chat__tabs">
+                    <button id="tab-log" type="button" class="log-chat__tab is-active">Log (0)</button>
+                    <button id="tab-chat" type="button" class="log-chat__tab">
+                        Chat <span id="chat-tab-badge" class="badge" hidden>0</span>
+                    </button>
+                </div>
+                <div id="log-chat-body" class="log-chat__body"></div>
+                <form id="chat-form" class="log-chat__form" hidden>
+                    <input id="chat-input" type="text" maxlength="240" placeholder="Type a message..." aria-label="Chat message" autocomplete="off">
+                    <button type="submit" class="btn-primary log-chat__send">Send</button>
+                </form>
+            </div>
+            <button id="log-chat-toggle" type="button" class="panel log-chat__toggle">
+                <span>Log &amp; Chat</span>
+                <span id="chat-btn-badge" class="badge" hidden>0</span>
+            </button>
+        </div>
+
+        <aside id="mock-toolbar" class="mock-toolbar panel" aria-label="Mock and debug controls" hidden></aside>
+    </section>
+
+    <div id="dice-overlay" class="dice-overlay" hidden></div>
+    <div id="flight-layer" class="flight-layer" aria-hidden="true"></div>
+    <div id="hover-preview" class="hover-preview" aria-hidden="true" hidden></div>
+    <div id="status-pill" class="status-pill panel" hidden></div>
+    <div id="modal-root"></div>
+</body>
+</html>
