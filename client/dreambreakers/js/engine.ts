@@ -297,21 +297,15 @@ export function getActivePlayers(state: GameState): Array<PlayerState> {
     return state.players.filter(p => p.alive);
 }
 
-export function getAbilityCard(player: PlayerState): CardInstance | null {
-    return player.topCard ?? player.bottomCard;
+export function getHeldCard(player: PlayerState, kind: 'top' | 'bottom'): CardInstance | null {
+    return kind === 'top' ? player.topCard : player.bottomCard;
 }
 
-function setAbilityCard(player: PlayerState, card: CardInstance | null) {
-    if (!card) {
-        player.topCard = null;
-        player.bottomCard = null;
-    } else if (card.kind === 'top') {
+function setHeldCard(player: PlayerState, card: CardInstance) {
+    if (card.kind === 'top')
         player.topCard = card;
-        player.bottomCard = null;
-    } else {
-        player.topCard = null;
+    else
         player.bottomCard = card;
-    }
 }
 
 export function createInitialGameState(
@@ -617,8 +611,8 @@ function handlePlayerElimination(
             from: victim.id,
             to: killer.id
         });
-        if (!getAbilityCard(killer))
-            setAbilityCard(killer, stolenTop);
+        if (!getHeldCard(killer, 'top'))
+            setHeldCard(killer, stolenTop);
         else
             queuedPickers.push({
                 type: 'prompt_card_picker',
@@ -639,8 +633,8 @@ function handlePlayerElimination(
             from: victim.id,
             to: killer.id
         });
-        if (!getAbilityCard(killer))
-            setAbilityCard(killer, stolenBottom);
+        if (!getHeldCard(killer, 'bottom'))
+            setHeldCard(killer, stolenBottom);
         else
             queuedPickers.push({
                 type: 'prompt_card_picker',
@@ -746,9 +740,9 @@ function advanceQueue(state: GameState, opts: EngineOptions) {
         if (step.type === 'prompt_card_picker') {
             const player = getPlayer(state, step.playerId);
             if (!player?.alive) continue;
-            const existing = getAbilityCard(player);
+            const existing = getHeldCard(player, step.cardKind);
             if (!existing && step.incomingCards.length === 1) {
-                setAbilityCard(player, step.incomingCards[0]);
+                setHeldCard(player, step.incomingCards[0]);
                 continue;
             }
             state.pendingPrompt = {
@@ -828,9 +822,9 @@ function advanceQueue(state: GameState, opts: EngineOptions) {
                         from: 'deck_top',
                         to: player.id
                     });
-                    const existingTop = getAbilityCard(player);
+                    const existingTop = getHeldCard(player, 'top');
                     if (!existingTop) {
-                        setAbilityCard(player, drawn);
+                        setHeldCard(player, drawn);
                         toast(state, `${player.name} obtained a Top Card`, 'crimson');
                         addLog(state, `${player.name} drew a Top Card.`, 'action', now);
                     } else {
@@ -866,9 +860,9 @@ function advanceQueue(state: GameState, opts: EngineOptions) {
                         from: 'deck_bottom',
                         to: player.id
                     });
-                    const existingBottom = getAbilityCard(player);
+                    const existingBottom = getHeldCard(player, 'bottom');
                     if (!existingBottom) {
-                        setAbilityCard(player, drawn);
+                        setHeldCard(player, drawn);
                         toast(state, `${player.name} obtained a Bottom Card`, 'emerald');
                         addLog(state, `${player.name} drew a Bottom Card.`, 'action', now);
                     } else {
@@ -1242,9 +1236,9 @@ function stealTopFromLoser(
     toast(state, `${winner.name} stole a Top Card from ${loser.name}`, 'crimson');
     addLog(state, `${winner.name} stole a Top Card from ${loser.name}.`, 'clash', now);
 
-    const existing = getAbilityCard(winner);
+    const existing = getHeldCard(winner, 'top');
     if (!existing) {
-        setAbilityCard(winner, stolen);
+        setHeldCard(winner, stolen);
         return null;
     }
     if (returnAsQueuedStep)
@@ -1286,9 +1280,9 @@ function stealBottomFromLoser(
     toast(state, `${winner.name} stole a Bottom Card from ${loser.name}`, 'emerald');
     addLog(state, `${winner.name} stole a Bottom Card from ${loser.name}.`, 'clash', now);
 
-    const existing = getAbilityCard(winner);
+    const existing = getHeldCard(winner, 'bottom');
     if (!existing) {
-        setAbilityCard(winner, stolen);
+        setHeldCard(winner, stolen);
         return null;
     }
     if (returnAsQueuedStep)
@@ -1385,6 +1379,21 @@ export function canAffordSunNow(state: GameState, playerId: string): boolean {
     return current.dreamCards.length >= cost;
 }
 
+function hasPostActionOptions(state: GameState, playerId: string): boolean {
+    return canAffordSunNow(state, playerId) || canUseActiveBottomAbility(state, playerId);
+}
+
+function autoEndIdleTurns(state: GameState, opts: EngineOptions) {
+    const limit = state.turnOrder.length;
+    for (let i = 0; i < limit; i++) {
+        if (state.status !== 'playing' || state.turnStage !== 'POST_ACTION') return;
+        if (state.pendingPrompt || state.pendingQueue.length > 0) return;
+        const current = getCurrentPlayer(state);
+        if (!current || hasPostActionOptions(state, current.id)) return;
+        beginNextTurn(state, opts);
+    }
+}
+
 /**
   * Applies a validated action to the game state.
   */
@@ -1392,6 +1401,16 @@ export function applyGameAction(
     state: GameState,
     action: GameAction,
     opts: EngineOptions = {}
+): { ok: boolean; error?: string } {
+    const res = applyGameActionUnchecked(state, action, opts);
+    if (res.ok) autoEndIdleTurns(state, opts);
+    return res;
+}
+
+function applyGameActionUnchecked(
+    state: GameState,
+    action: GameAction,
+    opts: EngineOptions
 ): { ok: boolean; error?: string } {
     const rng = opts.rng ?? Math.random;
     const now = opts.now ?? Date.now;
@@ -1581,9 +1600,9 @@ export function applyGameAction(
                 toast(state, `${player.name} obtained a ${cardLabel}`, 'gold');
                 addLog(state, `${player.name} bought a ${cardLabel} from the shop.`, 'action', now);
 
-                const existing = getAbilityCard(player);
+                const existing = getHeldCard(player, bought.kind as 'top' | 'bottom');
                 if (!existing)
-                    setAbilityCard(player, bought);
+                    setHeldCard(player, bought);
                 else {
                     state.pendingPrompt = {
                         type: 'card_picker',
@@ -1615,7 +1634,7 @@ export function applyGameAction(
                     discardCard(state, c);
 
 
-            setAbilityCard(player, chosen);
+            setHeldCard(player, chosen);
 
             state.pendingPrompt = null;
             advanceQueue(state, opts);
@@ -1967,9 +1986,9 @@ export function decideBotAction(state: GameState): GameAction | null {
                     ? 'sun'
                     : p.dreamCount >= 2
                         ? 'dreams'
-                        : p.canStealTop && !getAbilityCard(bot)
+                        : p.canStealTop && !bot.topCard
                             ? 'top'
-                            : p.canStealBottom && !getAbilityCard(bot)
+                            : p.canStealBottom && !bot.bottomCard
                                 ? 'bottom'
                                 : p.dreamCount > 0
                                     ? 'dreams'
@@ -2028,8 +2047,8 @@ export function decideBotAction(state: GameState): GameAction | null {
                     score += (30 - shortestDistance(opt.targetNodeId, holder.nodeId)) * 6;
             } else {
                 if (node.type === 'blue') score += 35;
-                if (node.type === 'red' && !getAbilityCard(current)) score += 28;
-                if (node.type === 'green' && !getAbilityCard(current)) score += 28;
+                if (node.type === 'red' && !current.topCard) score += 28;
+                if (node.type === 'green' && !current.bottomCard) score += 28;
                 score += (30 - shortestDistance(opt.targetNodeId, SUN_NODE_ID)) * 2;
             }
 

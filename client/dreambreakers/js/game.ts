@@ -915,19 +915,7 @@ function renderOpponents(): void {
 
         const abilities = document.createElement('div');
         abilities.className = 'opp-hand__group';
-        const abilityCard = cardSource.topCard ?? cardSource.bottomCard;
-        if (abilityCard)
-            abilities.appendChild(createCardElement({
-                card: abilityCard, heightPx: cardHeight, onHover: setHoverCard
-            }));
-        else {
-            const empty = document.createElement('div');
-            empty.className = 'card-placeholder card-placeholder--ability card-placeholder--lg';
-            empty.style.width = `${cardWidth}px`;
-            empty.style.height = `${cardHeight}px`;
-            empty.textContent = 'Top / Bottom';
-            abilities.appendChild(empty);
-        }
+        appendAbilitySlots(abilities, cardSource, cardWidth, cardHeight, true);
         row.appendChild(abilities);
 
         const nameplate = document.createElement('div');
@@ -1256,17 +1244,31 @@ function renderHud(): void {
     stackDreamCards(hudDreams, cardW, 8);
 
     hudAbilities.innerHTML = '';
-    const abilityCard = handMe.topCard ?? handMe.bottomCard;
-    if (abilityCard)
-        hudAbilities.appendChild(createCardElement({ card: abilityCard, heightPx: cardH, onHover: setHoverCard }));
-    else {
-        const empty = document.createElement('div');
-        empty.className = 'card-placeholder card-placeholder--ability';
-        empty.style.width = `${cardW}px`;
-        empty.style.height = `${cardH}px`;
-        empty.textContent = 'Top / Bottom';
-        hudAbilities.appendChild(empty);
-    }
+    appendAbilitySlots(hudAbilities, handMe, cardW, cardH, false);
+}
+
+function appendAbilitySlots(
+    container: HTMLElement,
+    source: PlayerState,
+    cardW: number,
+    cardH: number,
+    large: boolean
+): void {
+    const slots: Array<['top' | 'bottom', CardInstance | null]> = [
+        ['top', source.topCard],
+        ['bottom', source.bottomCard]
+    ];
+    for (const [kind, card] of slots)
+        if (card)
+            container.appendChild(createCardElement({ card, heightPx: cardH, onHover: setHoverCard }));
+        else {
+            const empty = document.createElement('div');
+            empty.className = `card-placeholder card-placeholder--${kind}${large ? ' card-placeholder--lg' : ''}`;
+            empty.style.width = `${cardW}px`;
+            empty.style.height = `${cardH}px`;
+            empty.textContent = kind === 'top' ? 'Top' : 'Bottom';
+            container.appendChild(empty);
+        }
 }
 
 function renderLogAndChat(): void {
@@ -1415,7 +1417,7 @@ function renderModals(): void {
                     </div>
                     <div class="rules-box rules-box--slate">
                         <div class="rules-box__head">Card limit</div>
-                        <p>You can only hold one ability card at a time (either a Top card or a Bottom card). Whenever you gain a new Top or Bottom card while holding one, choose which card to keep and discard the other.</p>
+                        <p>You can hold one Top card and one Bottom card at a time. Whenever you gain a Top or Bottom card while already holding one of the same kind, choose which to keep and discard the other.</p>
                     </div>
                 </div>
             </section>
@@ -1822,7 +1824,7 @@ function renderMockToolbar(): void {
             playerId: me.id,
             cardKind: 'top',
             incomingCards: [incoming],
-            existingCard: me.topCard ?? me.bottomCard,
+            existingCard: me.topCard,
             reason: 'Drew a new Top Card'
         };
     }));
