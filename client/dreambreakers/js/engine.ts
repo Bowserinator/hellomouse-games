@@ -189,6 +189,7 @@ export interface GameState {
     turnNumber: number;
     turnStage: TurnStage;
     turnDeadline: number;
+    shopInflation: number;
     lastRoll: number | null;
     reachableOptions: Record<number, ReachableOption>;
     decks: {
@@ -325,6 +326,7 @@ export function createInitialGameState(
         turnNumber: 1,
         turnStage: 'AWAITING_ROLL',
         turnDeadline: now() + CONFIG.RULES.TURN_TIMER_SECONDS * 1000,
+        shopInflation: 0,
         lastRoll: null,
         reachableOptions: {},
         decks: createInitialDecks(rng),
@@ -725,7 +727,7 @@ function advanceQueue(state: GameState, opts: EngineOptions) {
             const player = getPlayer(state, step.playerId);
             const pool = step.shopKind === 'top' ? state.decks.topShop : state.decks.bottomShop;
             if (player?.alive && pool.length > 0) {
-                const cost = getEffectiveCost(CONFIG.RULES.SHOP_CARD_COST, player.bottomCard);
+                const cost = getEffectiveCost(CONFIG.RULES.SHOP_CARD_COST + state.shopInflation, player.bottomCard);
                 state.pendingPrompt = {
                     type: 'shop',
                     playerId: player.id,
@@ -1371,6 +1373,48 @@ export function findClosestSwapCandidates(state: GameState, player: PlayerState)
     return distances.filter(x => x.dist === minDist).map(x => x.p);
 }
 
+function getPassBlockerNodes(state: GameState, player: PlayerState): Set<number> {
+    const alwaysClash = CONFIG.RULES.CLASH_WHEN_PASSING || state.sunHolderId === player.id;
+    const nodes = new Set<number>();
+    for (const other of state.players)
+        if (
+            other.alive &&
+            other.id !== player.id &&
+            (alwaysClash || other.id === state.sunHolderId)
+        )
+            nodes.add(other.nodeId);
+    return nodes;
+}
+
+function stopAtFirstBlocker(option: ReachableOption, blockerNodes: Set<number>): ReachableOption {
+    let idx = -1;
+    for (let i = 1; i < option.path.length - 1; i++)
+        if (blockerNodes.has(option.path[i])) {
+            idx = i;
+            break;
+        }
+    if (idx === -1) return option;
+
+    const path = option.path.slice(0, idx + 1);
+    const reached = path.slice(1);
+    return {
+        targetNodeId: path[idx],
+        path,
+        steps: path.length - 1,
+        passedSun: reached.includes(SUN_NODE_ID),
+        passedTopShop: reached.includes(TOP_SHOP_NODE_ID),
+        passedBottomShop: reached.includes(BOTTOM_SHOP_NODE_ID),
+        isEnemyBaseKill: false
+    };
+}
+
+function optionScore(opt: ReachableOption): number {
+    return (opt.passedSun ? 4 : 0) +
+        (opt.passedTopShop ? 2 : 0) +
+        (opt.passedBottomShop ? 2 : 0) +
+        (opt.isEnemyBaseKill ? 8 : 0);
+}
+
 export function canAffordSunNow(state: GameState, playerId: string): boolean {
     if (state.status !== 'playing' || state.phase !== 'A') return false;
     const current = getCurrentPlayer(state);
@@ -1492,6 +1536,7 @@ function applyGameActionUnchecked(
         state.turnNumber = 1;
         state.turnStage = 'AWAITING_ROLL';
         state.turnDeadline = now() + CONFIG.RULES.TURN_TIMER_SECONDS * 1000;
+        state.shopInflation = 0;
         state.lastRoll = null;
         state.reachableOptions = {};
         state.pendingPrompt = null;
@@ -1526,6 +1571,7 @@ function applyGameActionUnchecked(
         state.status = 'lobby';
         state.phase = 'A';
         state.sunHolderId = null;
+        state.shopInflation = 0;
         state.winnerId = null;
         state.pendingPrompt = null;
         state.pendingQueue = [];
@@ -1590,6 +1636,7 @@ function applyGameActionUnchecked(
                     return { ok: false, error: 'Not enough Dream Cards.' };
 
                 const [bought] = pool.splice(idx, 1);
+                state.shopInflation += CONFIG.RULES.SHOP_INFLATION_INCREASE;
                 const cardLabel = bought.kind === 'top' ? 'Top Card' : 'Bottom Card';
                 pushEvent(state, {
                     type: 'card_transfer',
@@ -1801,9 +1848,14 @@ function applyGameActionUnchecked(
             allowExcessOnEnemyBase
         });
 
+        const blockerNodes = getPassBlockerNodes(state, current);
         const obj: Record<number, ReachableOption> = {};
-        for (const [nodeId, opt] of optionsMap)
-            obj[nodeId] = opt;
+        for (const [, rawOpt] of optionsMap) {
+            const opt = stopAtFirstBlocker(rawOpt, blockerNodes);
+            const existing = obj[opt.targetNodeId];
+            if (!existing || optionScore(opt) > optionScore(existing))
+                obj[opt.targetNodeId] = opt;
+        }
 
         state.reachableOptions = obj;
         state.turnStage = 'AWAITING_MOVE';

@@ -33,6 +33,8 @@ export const CONFIG = {
     RULES: {
         SUN_TOKEN_COST: 5,
         SHOP_CARD_COST: 4,
+        SHOP_INFLATION_INCREASE: 3,
+        CLASH_WHEN_PASSING: false,
         CLASH_MAX_DREAM_STEAL: 3,
         TELEPORT_ALL_TO_BASE_ON_PHASE_A_RESET: true,
         SWAP_CLOSEST_MAX_DISTANCE: 6,
