@@ -1,42 +1,21 @@
-# The Dark Forest - Design Decisions
+# The Dark Forest — Design Decisions
 
-## Rendering Backend
-- Selected a spatial-culled Canvas 2D renderer with pre-baked offscreen high-resolution pixel-art sprite atlases (`imageSmoothingEnabled = false`) instead of WebGPU.
-- Fleet sizes in The Dark Forest remain in the tens to low hundreds per match across 24 sectors; Canvas 2D keeps 60 FPS with crisp pixel edges across all desktop and mobile browsers without requiring WebGPU flags.
+1. **Alternating Planning & Real-Time Phases**
+   - Defaults to **90s Planning Phase** (with an `End Planning [Space]` ready-up button to advance immediately once all humans are ready) and **45s Real-Time Phase**; both timers are host-configurable in the lobby (`15–600s` / `15–300s`).
+   - During Planning Phase the server only syncs on actions and phase transitions, keeping client inputs and dropdowns stable while the countdown runs smoothly locally.
 
-## Galaxy Layout & 2.5D Coordinates
-- Sectors form a 6x4 2D macrogrid labeled `A1` through `F4` (columns `A`-`F`, rows `1`-`4`).
-- Each star inside a sector has a 3D coordinate `(x, y, z)` rendered in 2.5D with vertical ecliptic stems and parallax depth cues. Unique star coordinates follow `<SECTOR>-<INDEX>` (e.g. `C2-3`).
+2. **Configurable Square Galaxy & Halved Travel / Density**
+   - Default galaxy is **18×18 sectors** (3× larger per dimension than the initial 6×4 layout) and host-configurable up to **100×100 sectors**, with host-configurable **Travel Speed Multiplier** and **System Sparsity Multiplier**.
+   - Base ship speeds are halved and base average stars per sector is halved (`1.25` stars/sector at `1×` sparsity) so scouting, travel time, and stealth positioning carry real weight.
+   - Star systems render as glowing pixel-art stars with 1–3 orbiting pixel-art planets and orbiting orbital stations; sector grids and minimaps are viewport-culled/cached for smooth performance up to `100×100`.
 
-## Turn / Real-Time Loop
-- Each cycle alternates between a timed **Turn Phase** (default 35s) and a timed **Real-Time Phase** (default 25s).
-- During Turn Phase, unused AP expires at phase end. Players spend AP on research, placing/progressing buildings and superweapons, coreworld relocation, AP donations, and queuing broadcasts/diplomacy. If all connected human players ready up, Turn Phase advances early.
-- During Real-Time Phase, ships execute orders, factories produce units from Mass/Energy, weapons fire, superweapons travel, and players issue live unit orders (move, attack, reclaim, colonize, sabotage wormhole, IFF toggle, strategy launch).
+3. **Coreworld Resilience**
+   - Coreworlds have **10× colony HP** (`4500` vs `450` base) and an integrated planetary defense battery dealing **5× Corvette damage** (`70` base, scaling with weapon technologies) within `175` units so lone raiding ships cannot snipe a homeworld.
 
-## Coreworld & Dead-Hand
-- Default setting is `self_destruct`: losing your designated Coreworld triggers any armed Dead-Hand strategy immediately, then eliminates the civilization.
-- Host can switch to `debuff` in lobby settings, which applies a 50% AP/Mass/Energy penalty instead of instant elimination and allows designating a surviving colony.
-- Coreworld relocation requires a target owned colony and 2 turns of AP investment before completing.
+4. **Floating Pannable Tech Tree & Interactive Map Pickers**
+   - Tech Tree is a left-aligned floating window that can be dragged, resized, and panned across a unified node-graph with dashed horizontal section dividers (no tabs), persisting its layout in `localStorage`. Every tech and loyalty doctrine has a procedurally generated 24×24 pixel-art square icon.
+   - Transmission target star, coordinate attachment, and Dead-Hand target star open an interactive galaxy map picker modal; Dead-Hand fleet selection opens a drag-box + `Shift`/`Ctrl` map picker modal; Research Data sharing reuses the pannable Tech Tree graph in pick mode.
 
-## Racial Traits & Loyalty Doctrines
-- Lobby offers 4 selectable traits:
-  - `Baseline`: Standard steady AP/Mass/Energy rates.
-  - `Tech Explosion`: -20% base AP per turn, +115% burst AP every 3rd turn.
-  - `Deep Listeners`: +30% telescope and gravitational wave sensor range.
-  - `Void Forgers`: -15% building AP cost and +15% Mass extraction.
-- Loyalty research unlocks one mutually exclusive doctrine:
-  - `Radicalization`: Units cannot rebel and gain +15% weapon damage, but occasionally drift slightly off exact move waypoints.
-  - `Honor`: +20% AP and resource income, with a small per-turn rebellion chance on distant low-garrison colonies.
-  - `Pure Loyalty`: 100% loyalty with zero drift, at -10% Energy upkeep cost.
-
-## Comms, Encryption, and Research Deception
-- Each communication tech increases max broadcast character count (from 60 up to 240) and unlocks new transmission mediums (Targeted Radio, Solar Radio, Pulse Laser, Gravitational Wave, Neutrino).
-- Private encrypted messages require a 2-step Key Exchange (`request` -> `accept`).
-- Players may attach a truthful research share (35% AP discount on that tech) or a falsified share (appears identical until completion, then resets progress and reveals the deception).
-
-## Lobby & Solo Play
-- Lobby supports 1-8 human players plus optional AI bots so solo matches and multiplayer lobbies both work immediately.
-- Host can start with at least 2 total civilizations (human + bots), or 1 player in sandbox mode if desired? Decision: require at least 2 total civilizations (human + bots) to start, and provide a one-click `Add Bot` button for the host.
-
-## Experimental Page Migration
-- Created `client/experimental.html` as a clone of `client/index.html`, moved `Datacenter Defense (WIP)` there, added `The Dark Forest` at the end, and added a top link to `experimental.html` on `client/index.html`.
+5. **Unit Controls & UI Theme**
+   - Right-clicking executes the sole applicable ship action immediately (e.g. Move Here) instead of opening a redundant menu; `Shift+Right-Click` queues multiple waypoints/targets, and `Shift+G` distributes selected ships across all queued targets (Spread Move).
+   - Pure neutral-gray dark terminal theme (no dark blue) with 0px border-radius, custom square checkboxes, custom HTML color swatch dropdown, host-editable AI bot species, `localStorage` username/theme persistence, and a top-left `Rules` modal + `Other Games` navbar link.

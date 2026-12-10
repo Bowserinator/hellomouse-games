@@ -157,8 +157,6 @@ export default class DarkForestGame extends Game {
             this.syncAll();
         } else if (this.state.phase === 'realtime' && this.tickCounter % SYNC_EVERY_TICKS === 0) {
             this.syncAll();
-        } else if (this.state.phase === 'turn' && this.tickCounter % CONFIG.TIMING.SIM_TICK_HZ === 0) {
-            this.syncAll();
         }
     }
 

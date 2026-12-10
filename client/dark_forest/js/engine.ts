@@ -37,7 +37,7 @@ export interface ActionResult {
     error?: string;
 }
 
-const UNKNOWN_COLOR = '#b8c4d4';
+const UNKNOWN_COLOR = '#b4b4b4';
 const UNKNOWN_LABEL = 'UNKNOWN';
 const OVERKILL_MIN_RECLAIM = 0.2;
 const RECLAIM_RESEARCH_PER_TIER = 4;
@@ -136,7 +136,10 @@ export function createInitialGameState(uuid: string, seed = Math.floor(Math.rand
         settings: {
             coreworldMode: 'self_destruct',
             turnDurationSec: CONFIG.TIMING.DEFAULT_TURN_SEC,
-            realtimeDurationSec: CONFIG.TIMING.DEFAULT_REALTIME_SEC
+            realtimeDurationSec: CONFIG.TIMING.DEFAULT_REALTIME_SEC,
+            mapSize: CONFIG.GALAXY.DEFAULT_MAP_SIZE,
+            travelSpeedMult: 1,
+            sparsityMult: 1
         },
         players: [],
         stars: [],
@@ -243,6 +246,7 @@ function spawnShip(state: FullGameState, ownerId: string, defId: string, x: numb
         maxShield: Math.round(def.shield * hullMult),
         iffOn: true,
         order: { type: 'idle', x, y },
+        orderQueue: [],
         attackCooldown: 0,
         techTier: owner ? Math.min(4, Math.floor(owner.completedTechs.length / 3) + 1) : 1,
         cameraDeployed: false
@@ -286,7 +290,7 @@ function startMatch(state: FullGameState, now: number): ActionResult {
     if (unready) return { ok: false, error: 'All players must be ready' };
 
     state.seed = (Date.now() ^ Math.floor(Math.random() * 0x7fffffff)) >>> 0;
-    const galaxy = generateGalaxy(state.seed);
+    const galaxy = generateGalaxy(state.seed, state.settings.mapSize, state.settings.sparsityMult);
     state.stars = galaxy.stars;
     state.terrain = galaxy.terrain;
     state.wormholes = galaxy.wormholes;
@@ -305,7 +309,7 @@ function startMatch(state: FullGameState, now: number): ActionResult {
     state.simTime = 0;
     state.phaseEndsAt = now + state.settings.turnDurationSec * 1000;
 
-    const starts = pickStartingStars(state.stars, state.players.length);
+    const starts = pickStartingStars(state.stars, state.players.length, state.settings.mapSize);
     state.players.forEach((player, idx) => {
         const home = starts[idx];
         player.alive = true;
@@ -332,7 +336,9 @@ function startMatch(state: FullGameState, now: number): ActionResult {
         if (home) {
             home.ownerId = player.id;
             home.isCoreworld = true;
+            home.colonyMaxHp = CONFIG.COMBAT.COLONY_BASE_HP * CONFIG.COMBAT.COREWORLD_HP_MULT;
             home.colonyHp = home.colonyMaxHp;
+            home.defenseCooldown = 0;
             player.knownStarIds.push(home.id);
             spawnCompletedBuilding(state, player.id, home, 'shipyard', 38, 16);
             spawnCompletedBuilding(state, player.id, home, 'telescope', -36, -18);
@@ -380,9 +386,16 @@ export function advancePhase(state: FullGameState, now: number): void {
             if (p.relocation.turnsRemaining <= 0) {
                 const oldCore = p.coreworldStarId ? getStar(state, p.coreworldStarId) : undefined;
                 const newCore = getStar(state, p.relocation.targetStarId);
-                if (oldCore) oldCore.isCoreworld = false;
+                if (oldCore) {
+                    oldCore.isCoreworld = false;
+                    oldCore.colonyMaxHp = CONFIG.COMBAT.COLONY_BASE_HP;
+                    oldCore.colonyHp = Math.min(oldCore.colonyHp, oldCore.colonyMaxHp);
+                }
                 if (newCore && newCore.ownerId === p.id && !newCore.destroyed) {
                     newCore.isCoreworld = true;
+                    newCore.colonyMaxHp = CONFIG.COMBAT.COLONY_BASE_HP * CONFIG.COMBAT.COREWORLD_HP_MULT;
+                    newCore.colonyHp = newCore.colonyMaxHp;
+                    newCore.defenseCooldown = 0;
                     p.coreworldStarId = newCore.id;
                     p.coreworldDestroyed = false;
                     logEvent(state, `Coreworld relocated to ${newCore.coord}.`, p.id);
@@ -439,7 +452,10 @@ function executeStrategyPlan(state: FullGameState, player: PlayerState, plan: St
             if (silo) launchSuperweaponInternal(state, player, silo, target);
         } else {
             const ship = state.ships.find(u => u.id === step.sourceId && u.ownerId === player.id);
-            if (ship) ship.order = { type: 'attack_star', x: target.x, y: target.y, targetId: target.id };
+            if (ship) {
+                ship.order = { type: 'attack_star', x: target.x, y: target.y, targetId: target.id };
+                ship.orderQueue = [];
+            }
         }
     }
     logEvent(state, `Strategy executed: ${plan.name}`, player.id);
@@ -529,17 +545,33 @@ export function applyGameAction(state: FullGameState, action: GameAction, now = 
         case 'set_trait': {
             if (state.status !== 'lobby') return { ok: false, error: 'Cannot change trait in match' };
             if (!TRAIT_MAP[action.traitId]) return { ok: false, error: 'Invalid trait' };
+            if (action.targetPlayerId && action.targetPlayerId !== player.id) {
+                if (!player.isHost) return { ok: false, error: 'Host only' };
+                const target = getPlayer(state, action.targetPlayerId);
+                if (!target || !target.isBot) return { ok: false, error: 'Can only adjust AI bot species' };
+                target.traitId = action.traitId;
+                return { ok: true };
+            }
             player.traitId = action.traitId;
             return { ok: true };
         }
         case 'update_settings': {
             if (state.status !== 'lobby' || !player.isHost) return { ok: false, error: 'Host only' };
             if (action.settings.coreworldMode) state.settings.coreworldMode = action.settings.coreworldMode;
-            if (typeof action.settings.turnDurationSec === 'number') {
-                state.settings.turnDurationSec = Math.max(15, Math.min(120, Math.round(action.settings.turnDurationSec)));
+            if (typeof action.settings.turnDurationSec === 'number' && Number.isFinite(action.settings.turnDurationSec)) {
+                state.settings.turnDurationSec = Math.max(15, Math.min(600, Math.round(action.settings.turnDurationSec)));
             }
-            if (typeof action.settings.realtimeDurationSec === 'number') {
-                state.settings.realtimeDurationSec = Math.max(15, Math.min(90, Math.round(action.settings.realtimeDurationSec)));
+            if (typeof action.settings.realtimeDurationSec === 'number' && Number.isFinite(action.settings.realtimeDurationSec)) {
+                state.settings.realtimeDurationSec = Math.max(15, Math.min(300, Math.round(action.settings.realtimeDurationSec)));
+            }
+            if (typeof action.settings.mapSize === 'number' && Number.isFinite(action.settings.mapSize)) {
+                state.settings.mapSize = Math.max(CONFIG.GALAXY.MIN_MAP_SIZE, Math.min(CONFIG.GALAXY.MAX_MAP_SIZE, Math.round(action.settings.mapSize)));
+            }
+            if (typeof action.settings.travelSpeedMult === 'number' && Number.isFinite(action.settings.travelSpeedMult)) {
+                state.settings.travelSpeedMult = Math.round(Math.max(0.25, Math.min(4, action.settings.travelSpeedMult)) * 100) / 100;
+            }
+            if (typeof action.settings.sparsityMult === 'number' && Number.isFinite(action.settings.sparsityMult)) {
+                state.settings.sparsityMult = Math.round(Math.max(0.25, Math.min(4, action.settings.sparsityMult)) * 100) / 100;
             }
             return { ok: true };
         }
@@ -905,17 +937,56 @@ export function applyGameAction(state: FullGameState, action: GameAction, now = 
         case 'issue_unit_order': {
             if (state.status !== 'playing' || !player.alive) return { ok: false, error: 'Not active' };
             const drift = player.loyalty === 'radicalization' ? LOYALTY_MAP.radicalization.chaosDrift : 0;
+            const maxW = getWorldWidth(state.settings.mapSize) - 20;
+            const maxH = getWorldHeight(state.settings.mapSize) - 20;
             for (const sid of action.shipIds) {
                 const ship = state.ships.find(u => u.id === sid && u.ownerId === player.id);
                 if (!ship) continue;
                 const ox = drift > 0 && action.order.type === 'move' ? (Math.random() - 0.5) * drift : 0;
                 const oy = drift > 0 && action.order.type === 'move' ? (Math.random() - 0.5) * drift : 0;
-                ship.order = {
+                const nextOrder = {
                     ...action.order,
-                    x: Math.max(20, Math.min(getWorldWidth() - 20, action.order.x + ox)),
-                    y: Math.max(20, Math.min(getWorldHeight() - 20, action.order.y + oy))
+                    x: Math.max(20, Math.min(maxW, action.order.x + ox)),
+                    y: Math.max(20, Math.min(maxH, action.order.y + oy))
                 };
+                if (action.append && ship.order.type !== 'idle') {
+                    if (ship.orderQueue.length < 24) ship.orderQueue.push(nextOrder);
+                } else {
+                    ship.order = nextOrder;
+                    ship.orderQueue = [];
+                }
             }
+            return { ok: true };
+        }
+        case 'spread_move_units': {
+            if (state.status !== 'playing' || !player.alive) return { ok: false, error: 'Not active' };
+            const ships = action.shipIds
+                .map(sid => state.ships.find(u => u.id === sid && u.ownerId === player.id))
+                .filter((u): u is ShipInstance => Boolean(u));
+            if (ships.length < 2) return { ok: false, error: 'Select at least 2 ships to spread move' };
+
+            const templateShip = ships.find(s => s.order.type !== 'idle' && s.orderQueue.length > 0);
+            const rawTargets = templateShip
+                ? [templateShip.order, ...templateShip.orderQueue]
+                : ships.filter(s => s.order.type !== 'idle').map(s => s.order);
+
+            const targets: Array<ShipInstance['order']> = [];
+            for (const t of rawTargets) {
+                const dup = targets.some(x =>
+                    x.type === t.type &&
+                    x.targetId === t.targetId &&
+                    Math.hypot(x.x - t.x, x.y - t.y) < 12
+                );
+                if (!dup) targets.push({ ...t });
+            }
+            if (targets.length < 2) {
+                return { ok: false, error: 'Shift+Right-Click 2+ destinations before pressing Shift+G' };
+            }
+
+            ships.forEach((ship, idx) => {
+                ship.order = { ...targets[idx % targets.length] };
+                ship.orderQueue = [];
+            });
             return { ok: true };
         }
         case 'toggle_unit_iff': {
@@ -978,6 +1049,25 @@ function getWeaponDamageMult(player: PlayerState | undefined): number {
     if (player.completedTechs.includes('gamma_lasers')) mult *= 1.25;
     if (player.loyalty === 'radicalization') mult *= LOYALTY_MAP.radicalization.damageMult;
     return mult;
+}
+
+function getCoreworldDefenseDamage(player: PlayerState | undefined): number {
+    let dmg = SHIP_MAP.corvette.attackDamage * CONFIG.COMBAT.COREWORLD_DEFENSE_CORVETTE_MULT * getWeaponDamageMult(player);
+    if (player) {
+        if (player.completedTechs.includes('antimatter_bombs')) dmg *= 1.3;
+        if (player.completedTechs.includes('rkvs')) dmg *= 1.35;
+        if (player.completedTechs.includes('supernova_bombs')) dmg *= 1.4;
+        if (player.completedTechs.includes('warp_cannon')) dmg *= 1.5;
+    }
+    return Math.round(dmg);
+}
+
+function advanceShipOrder(ship: ShipInstance): void {
+    if (ship.orderQueue.length > 0) {
+        ship.order = ship.orderQueue.shift()!;
+    } else {
+        ship.order = { type: 'idle', x: ship.x, y: ship.y };
+    }
 }
 
 function applyDamageToShip(state: FullGameState, target: ShipInstance, damage: number, attackerId: string): void {
@@ -1100,7 +1190,7 @@ export function tickSimulation(state: FullGameState, dt: number, now: number): v
         if (!def || !owner) continue;
 
         ship.attackCooldown = Math.max(0, ship.attackCooldown - dt);
-        const speed = def.speed * getPropulsionSpeedMult(owner, def.id);
+        const speed = def.speed * getPropulsionSpeedMult(owner, def.id) * (state.settings.travelSpeedMult || 1);
         let moveX: number | null = null;
         let moveY: number | null = null;
         let stopDist = 8;
@@ -1111,11 +1201,12 @@ export function tickSimulation(state: FullGameState, dt: number, now: number): v
         } else if (ship.order.type === 'colonize' && ship.order.targetId) {
             const star = getStar(state, ship.order.targetId);
             if (!star || star.ownerId || star.destroyed || def.role !== 'colony') {
-                ship.order = { type: 'idle', x: ship.x, y: ship.y };
+                advanceShipOrder(ship);
             } else {
                 const d = Math.hypot(star.x - ship.x, star.y - ship.y);
                 if (d <= COLONIZE_RADIUS) {
                     star.ownerId = owner.id;
+                    star.colonyMaxHp = CONFIG.COMBAT.COLONY_BASE_HP;
                     star.colonyHp = star.colonyMaxHp;
                     if (!owner.knownStarIds.includes(star.id)) owner.knownStarIds.push(star.id);
                     ship.hp = -9999;
@@ -1128,7 +1219,7 @@ export function tickSimulation(state: FullGameState, dt: number, now: number): v
         } else if (ship.order.type === 'reclaim' && ship.order.targetId) {
             const wreck = state.wrecks.find(w => w.id === ship.order.targetId);
             if (!wreck) {
-                ship.order = { type: 'idle', x: ship.x, y: ship.y };
+                advanceShipOrder(ship);
             } else {
                 const d = Math.hypot(wreck.x - ship.x, wreck.y - ship.y);
                 if (d <= RECLAIM_RADIUS) {
@@ -1140,7 +1231,7 @@ export function tickSimulation(state: FullGameState, dt: number, now: number): v
                         logEvent(state, `Reclaimed ${wreck.massValue}M from wreckage.`, owner.id);
                     }
                     wreck.ttlSec = 0;
-                    ship.order = { type: 'idle', x: ship.x, y: ship.y };
+                    advanceShipOrder(ship);
                 } else {
                     moveX = wreck.x;
                     moveY = wreck.y;
@@ -1149,7 +1240,7 @@ export function tickSimulation(state: FullGameState, dt: number, now: number): v
         } else if (ship.order.type === 'sabotage_wormhole' && ship.order.targetId) {
             const wh = state.wormholes.find(w => w.id === ship.order.targetId && !w.collapsed);
             if (!wh || !owner.completedTechs.includes('wormhole_probing')) {
-                ship.order = { type: 'idle', x: ship.x, y: ship.y };
+                advanceShipOrder(ship);
             } else {
                 const da = Math.hypot(wh.ax - ship.x, wh.ay - ship.y);
                 const db = Math.hypot(wh.bx - ship.x, wh.by - ship.y);
@@ -1158,7 +1249,7 @@ export function tickSimulation(state: FullGameState, dt: number, now: number): v
                 if (Math.min(da, db) <= WORMHOLE_TRIGGER_RADIUS + 16) {
                     wh.sabotagedBy = owner.id;
                     logEvent(state, `Wormhole ${wh.id} rigged with gravitic charges.`, owner.id);
-                    ship.order = { type: 'idle', x: ship.x, y: ship.y };
+                    advanceShipOrder(ship);
                 } else {
                     moveX = tx;
                     moveY = ty;
@@ -1166,7 +1257,7 @@ export function tickSimulation(state: FullGameState, dt: number, now: number): v
             }
         } else if (ship.order.type === 'attack_unit' && ship.order.targetId) {
             const tgt = state.ships.find(u => u.id === ship.order.targetId && u.hp > 0);
-            if (!tgt) ship.order = { type: 'idle', x: ship.x, y: ship.y };
+            if (!tgt) advanceShipOrder(ship);
             else {
                 moveX = tgt.x;
                 moveY = tgt.y;
@@ -1174,7 +1265,7 @@ export function tickSimulation(state: FullGameState, dt: number, now: number): v
             }
         } else if (ship.order.type === 'attack_building' && ship.order.targetId) {
             const tgt = state.buildings.find(b => b.id === ship.order.targetId && b.hp > 0);
-            if (!tgt) ship.order = { type: 'idle', x: ship.x, y: ship.y };
+            if (!tgt) advanceShipOrder(ship);
             else {
                 moveX = tgt.x;
                 moveY = tgt.y;
@@ -1183,7 +1274,7 @@ export function tickSimulation(state: FullGameState, dt: number, now: number): v
         } else if (ship.order.type === 'attack_star' && ship.order.targetId) {
             const star = getStar(state, ship.order.targetId);
             if (!star || star.destroyed || !star.ownerId || star.ownerId === owner.id) {
-                ship.order = { type: 'idle', x: ship.x, y: ship.y };
+                advanceShipOrder(ship);
             } else {
                 moveX = star.x;
                 moveY = star.y;
@@ -1233,7 +1324,7 @@ export function tickSimulation(state: FullGameState, dt: number, now: number): v
                 ship.vy = 0;
                 if (ship.order.type === 'move') {
                     if (def.role === 'camera') ship.cameraDeployed = true;
-                    ship.order = { type: 'idle', x: ship.x, y: ship.y };
+                    advanceShipOrder(ship);
                 }
             }
         } else {
@@ -1350,6 +1441,42 @@ export function tickSimulation(state: FullGameState, dt: number, now: number): v
                     }
                 }
             }
+        }
+    }
+
+    // 5b. Coreworld planetary defense battery (5x Corvette base damage, upgrades with weapon tech)
+    const coreRangeSq = CONFIG.COMBAT.COREWORLD_DEFENSE_RANGE * CONFIG.COMBAT.COREWORLD_DEFENSE_RANGE;
+    for (const s of state.stars) {
+        if (!s.isCoreworld || !s.ownerId || s.destroyed) continue;
+        s.defenseCooldown = Math.max(0, (s.defenseCooldown ?? 0) - dt);
+        if (s.defenseCooldown > 0) continue;
+        let targetShip: ShipInstance | undefined;
+        let bestDistSq = coreRangeSq;
+        for (const u of state.ships) {
+            if (u.ownerId === s.ownerId || u.hp <= 0) continue;
+            const dx = u.x - s.x;
+            const dy = u.y - s.y;
+            const dSq = dx * dx + dy * dy;
+            if (dSq <= bestDistSq) {
+                bestDistSq = dSq;
+                targetShip = u;
+            }
+        }
+        if (targetShip) {
+            const owner = getPlayer(state, s.ownerId);
+            const dmg = getCoreworldDefenseDamage(owner);
+            applyDamageToShip(state, targetShip, dmg, s.ownerId);
+            state.vfx.push({
+                id: nextId(state, 'fx'),
+                x1: s.x,
+                y1: s.y,
+                x2: targetShip.x,
+                y2: targetShip.y,
+                color: getPlayerColor(owner?.colorId ?? 0).hex,
+                ttl: 0.28,
+                kind: 'beam'
+            });
+            s.defenseCooldown = CONFIG.COMBAT.COREWORLD_DEFENSE_COOLDOWN;
         }
     }
 
@@ -1490,17 +1617,42 @@ export function buildPlayerView(state: FullGameState, viewerId: string): PlayerV
 
     const canSeeDirect = (x: number, y: number): boolean => {
         if (!viewer || state.status === 'ended') return true;
-        const factor = getTerrainSensorFactor(state, x, y, hasQuantumEye);
-        return directSources.some(src => Math.hypot(src.x - x, src.y - y) <= src.r * factor);
+        let factor = -1;
+        for (let i = 0; i < directSources.length; i++) {
+            const src = directSources[i];
+            const dx = src.x - x;
+            const dy = src.y - y;
+            if (Math.abs(dx) > src.r || Math.abs(dy) > src.r) continue;
+            if (factor < 0) factor = getTerrainSensorFactor(state, x, y, hasQuantumEye);
+            const er = src.r * factor;
+            if (dx * dx + dy * dy <= er * er) return true;
+        }
+        return false;
     };
     const canSeeTelescope = (x: number, y: number): boolean => {
         if (!viewer || state.status === 'ended') return true;
-        const factor = getTerrainSensorFactor(state, x, y, hasQuantumEye);
-        return telescopeSources.some(src => Math.hypot(src.x - x, src.y - y) <= src.r * factor);
+        let factor = -1;
+        for (let i = 0; i < telescopeSources.length; i++) {
+            const src = telescopeSources[i];
+            const dx = src.x - x;
+            const dy = src.y - y;
+            if (Math.abs(dx) > src.r || Math.abs(dy) > src.r) continue;
+            if (factor < 0) factor = getTerrainSensorFactor(state, x, y, hasQuantumEye);
+            const er = src.r * factor;
+            if (dx * dx + dy * dy <= er * er) return true;
+        }
+        return false;
     };
     const canSeeGrav = (x: number, y: number): boolean => {
         if (!viewer || state.status === 'ended') return true;
-        return gravSources.some(src => Math.hypot(src.x - x, src.y - y) <= src.r);
+        for (let i = 0; i < gravSources.length; i++) {
+            const src = gravSources[i];
+            const dx = src.x - x;
+            const dy = src.y - y;
+            if (Math.abs(dx) > src.r || Math.abs(dy) > src.r) continue;
+            if (dx * dx + dy * dy <= src.r * src.r) return true;
+        }
+        return false;
     };
 
     const resolveIdentity = (ownerId: string | null, unitIffOn: boolean): { id: string | null; color: string; label: string } => {
@@ -1516,14 +1668,20 @@ export function buildPlayerView(state: FullGameState, viewerId: string): PlayerV
         return { id: null, color: UNKNOWN_COLOR, label: UNKNOWN_LABEL };
     };
 
+    const radarStarIds = new Set<string>();
+    for (const b of state.buildings) {
+        if (b.completed && BUILDING_MAP[b.defId]?.isActiveRadar) radarStarIds.add(b.starId);
+    }
+    const hasTelescope = telescopeSources.length > 0;
+
     const stars: Array<VisibleStar> = state.stars.map(s => {
         const direct = s.ownerId === viewer?.id || canSeeDirect(s.x, s.y);
         const scope = !direct && canSeeTelescope(s.x, s.y);
         const grav = s.starClass === 'black_hole' && canSeeGrav(s.x, s.y);
         const intelLevel: VisibleStar['intelLevel'] = direct ? 'direct' : (scope || grav ? 'telescope' : 'none');
 
-        const enemyActiveRadar = state.buildings.some(b => b.starId === s.id && b.completed && BUILDING_MAP[b.defId]?.isActiveRadar);
-        const radarExposed = enemyActiveRadar && (direct || telescopeSources.length > 0);
+        const enemyActiveRadar = radarStarIds.has(s.id);
+        const radarExposed = enemyActiveRadar && (direct || hasTelescope);
         const anomalyDetected = (scope || radarExposed) && Boolean(s.ownerId);
 
         let visibleOwnerId: string | null = null;
@@ -1559,7 +1717,7 @@ export function buildPlayerView(state: FullGameState, viewerId: string): PlayerV
         const isOwn = b.ownerId === viewer?.id;
         const def = BUILDING_MAP[b.defId];
         const gravDetect = Boolean(def?.isSuperweapon && canSeeGrav(b.x, b.y));
-        const radarDetect = Boolean(def?.isActiveRadar && telescopeSources.length > 0);
+        const radarDetect = Boolean(def?.isActiveRadar && hasTelescope);
         if (!isOwn && !canSeeDirect(b.x, b.y) && !gravDetect && !radarDetect && state.status !== 'ended') continue;
         const idn = resolveIdentity(b.ownerId, b.iffOn);
         buildings.push({
@@ -1609,6 +1767,7 @@ export function buildPlayerView(state: FullGameState, viewerId: string): PlayerV
             visibleColor: idn.color,
             visibleOwnerLabel: direct ? idn.label : 'CONTACT',
             order: isOwn ? u.order : undefined,
+            orderQueue: isOwn ? u.orderQueue : undefined,
             cameraDeployed: u.cameraDeployed,
             intelOnly: !direct
         });
@@ -1637,7 +1796,11 @@ export function buildPlayerView(state: FullGameState, viewerId: string): PlayerV
                 if (def?.gravRange) receiverPoints.push({ x: b.x, y: b.y, type: 'grav' });
             }
         }
-        const primaryRx = receiverPoints[0] ?? { x: getWorldWidth() / 2, y: getWorldHeight() / 2, type: 'radio' as const };
+        const primaryRx = receiverPoints[0] ?? {
+            x: getWorldWidth(state.settings.mapSize) / 2,
+            y: getWorldHeight(state.settings.mapSize) / 2,
+            type: 'radio' as const
+        };
 
         for (const pkt of state.broadcasts) {
             const med = MEDIUM_MAP[pkt.medium];

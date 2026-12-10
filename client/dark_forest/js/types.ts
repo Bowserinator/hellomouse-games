@@ -26,6 +26,7 @@ export interface StarSystem {
     z: number;
     starClass: StarClass;
     planetType: PlanetType;
+    planetCount: number;
     massRichness: number;
     energyRichness: number;
     researchBonus: number;
@@ -37,6 +38,7 @@ export interface StarSystem {
     flattened2D: boolean;
     population: number;
     seed: number;
+    defenseCooldown?: number;
 }
 
 export interface TerrainFeature {
@@ -106,6 +108,7 @@ export interface ShipInstance {
     maxShield: number;
     iffOn: boolean;
     order: UnitOrder;
+    orderQueue: Array<UnitOrder>;
     attackCooldown: number;
     techTier: number;
     cameraDeployed: boolean;
@@ -276,6 +279,9 @@ export interface GameSettings {
     coreworldMode: CoreworldMode;
     turnDurationSec: number;
     realtimeDurationSec: number;
+    mapSize: number;
+    travelSpeedMult: number;
+    sparsityMult: number;
 }
 
 export interface BroadcastWaveVisual {
@@ -364,6 +370,7 @@ export interface VisibleShip {
     visibleColor: string;
     visibleOwnerLabel: string;
     order?: UnitOrder;
+    orderQueue?: Array<UnitOrder>;
     cameraDeployed: boolean;
     intelOnly: boolean;
 }
@@ -408,7 +415,7 @@ export interface PlayerViewState {
 
 export type GameAction =
     | { type: 'set_color'; playerId: string; colorId: number }
-    | { type: 'set_trait'; playerId: string; traitId: RacialTraitId }
+    | { type: 'set_trait'; playerId: string; traitId: RacialTraitId; targetPlayerId?: string }
     | { type: 'update_settings'; playerId: string; settings: Partial<GameSettings> }
     | { type: 'add_bot'; playerId: string }
     | { type: 'remove_bot'; playerId: string; botId: string }
@@ -428,7 +435,8 @@ export type GameAction =
     | { type: 'respond_research_offer'; playerId: string; offerId: string; accept: boolean }
     | { type: 'accept_key_exchange'; playerId: string; otherPlayerId: string }
     | { type: 'toggle_iff_share'; playerId: string; otherPlayerId: string }
-    | { type: 'issue_unit_order'; playerId: string; shipIds: Array<string>; order: UnitOrder }
+    | { type: 'issue_unit_order'; playerId: string; shipIds: Array<string>; order: UnitOrder; append?: boolean }
+    | { type: 'spread_move_units'; playerId: string; shipIds: Array<string> }
     | { type: 'toggle_unit_iff'; playerId: string; shipIds: Array<string> }
     | { type: 'launch_superweapon'; playerId: string; buildingId: string; targetStarId: string }
     | { type: 'save_strategy'; playerId: string; strategy: Omit<StrategyPlan, 'executed'> }
