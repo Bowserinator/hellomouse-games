@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="description" content="The Dark Forest - Hellomouse Games">
+    <meta name="author" content="Bowserinator">
+    <meta property="og:title" content="The Dark Forest - Hellomouse Games">
+    <meta property="og:description" content="Space social-deduction RTS across a 2.5D galaxy.">
+    <meta property="og:image" content="/dark_forest/img/thumbnail.svg">
+    <title>The Dark Forest</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;600;700&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="/shared/css/index.css">
+    <link rel="stylesheet" href="css/index.css">
+    <script src="/shared/js/index.js" defer></script>
+    <script src="js/game.js" type="module"></script>
+</head>
+<body>
+    <div id="disconnect-banner" class="banner" role="alert" hidden>Disconnected from server</div>
+    <div id="error-banner" class="banner" role="alert" hidden>
+        <span id="error-banner-text"></span>
+        <button id="error-banner-close" type="button">Dismiss</button>
+    </div>
+    <div id="toast-stack" class="toast-stack" aria-live="polite"></div>
+
+    <main id="loading-screen" class="loading-screen">
+        <div class="loading-screen__title">THE DARK FOREST</div>
+        <div>Connecting...</div>
+    </main>
+
+    <main id="lobby" class="lobby" hidden>
+        <div class="lobby__box">
+            <h1 class="lobby__title">THE DARK FOREST</h1>
+
+            <section aria-label="Players">
+                <div class="lobby__section-head">
+                    <h2 id="lobby-players-heading">Players (0/8)</h2>
+                    <button id="add-bot-btn" type="button" hidden>Add AI Bot</button>
+                </div>
+                <ul id="lobby-players" class="player-list"></ul>
+            </section>
+
+            <section id="lobby-settings" class="lobby__settings" aria-label="Match settings">
+                <div class="field">
+                    <label for="setting-coreworld">Coreworld Loss</label>
+                    <select id="setting-coreworld">
+                        <option value="self_destruct">Self-Destruct</option>
+                        <option value="debuff">50% Resource Debuff</option>
+                    </select>
+                </div>
+                <div class="field">
+                    <label for="setting-turn-sec">Turn Phase (sec)</label>
+                    <input id="setting-turn-sec" type="number" min="15" max="120" value="40">
+                </div>
+                <div class="field">
+                    <label for="setting-rt-sec">Real-Time Phase (sec)</label>
+                    <input id="setting-rt-sec" type="number" min="15" max="90" value="25">
+                </div>
+            </section>
+
+            <div class="invite-bar" id="invite-bar">
+                <input id="invite" class="invite-bar__input" type="text" readonly aria-label="Invite link">
+                <button id="copy-link" type="button">Copy Link</button>
+            </div>
+
+            <div class="lobby__actions">
+                <button id="start-game-btn" type="button" class="btn-primary lobby__start-btn" disabled>Start Game</button>
+            </div>
+
+            <section class="term-block" aria-label="Lobby chat">
+                <div class="term-block__head">
+                    <span>Lobby Chat <span id="lobby-chat-badge" class="badge" hidden>0</span></span>
+                </div>
+                <div id="lobby-chat-messages" class="chat-messages"></div>
+                <form id="lobby-chat-form" class="chat-form">
+                    <input id="lobby-chat-input" type="text" maxlength="240" placeholder="Message lobby..." autocomplete="off">
+                    <button type="submit">Send</button>
+                </form>
+            </section>
+
+            <div class="lobby__footer-nav">
+                <a href="/experimental.html">Experimental Games</a>
+                <button id="lobby-mute-btn" type="button">Sound: On</button>
+            </div>
+        </div>
+    </main>
+
+    <section id="game-shell" class="game-shell" hidden aria-label="The Dark Forest">
+        <header class="top-bar">
+            <div class="top-bar__group">
+                <div id="phase-box" class="phase-box">
+                    <span id="phase-label">TURN 1</span>
+                    <span id="phase-timer">40s</span>
+                </div>
+                <div class="res-item"><span class="res-item__label">AP</span><span id="res-ap" class="res-item__val">0/0</span></div>
+                <div class="res-item"><span class="res-item__label">MASS</span><span id="res-mass" class="res-item__val">0</span></div>
+                <div class="res-item"><span class="res-item__label">ENERGY</span><span id="res-energy" class="res-item__val">0</span></div>
+                <div class="res-item"><span class="res-item__label">CORE</span><span id="res-core" class="res-item__val">-</span></div>
+            </div>
+            <div class="top-bar__btns">
+                <button id="btn-end-turn" type="button" class="btn-primary">Ready [Space]</button>
+                <button id="btn-tech" type="button">Tech [T]</button>
+                <button id="btn-comms" type="button">Comms [B]<span id="comms-badge" class="badge" hidden>0</span></button>
+                <button id="btn-strategy" type="button">Plans [P]</button>
+                <button id="btn-help" type="button">Keys</button>
+                <button id="btn-mute" type="button">Snd</button>
+            </div>
+        </header>
+
+        <div class="viewport-wrap">
+            <canvas id="galaxy-canvas"></canvas>
+
+            <div class="map-overlay-tl">
+                <button id="cam-home" type="button" title="Center Coreworld [H]">Core [H]</button>
+                <button id="cam-fit" type="button" title="Strategic Fit [F]">Fit [F]</button>
+                <button id="cam-in" type="button" title="Zoom In">+</button>
+                <button id="cam-out" type="button" title="Zoom Out">-</button>
+                <button id="toggle-sensors" type="button" class="btn-active" title="Sensor Rings [V]">Sensors</button>
+                <button id="toggle-bearings" type="button" class="btn-active" title="Signal Bearings [G]">Bearings</button>
+            </div>
+
+            <div id="map-mode-banner" class="map-mode-banner" hidden>
+                <span id="map-mode-text"></span>
+                <button id="map-mode-cancel" type="button">Cancel [Esc]</button>
+            </div>
+
+            <div id="control-groups" class="control-groups" aria-label="Control groups"></div>
+
+            <aside id="drawer" class="drawer" hidden>
+                <div class="drawer__head">
+                    <div id="drawer-tabs" class="drawer__tabs"></div>
+                    <button id="drawer-close" type="button">Close [Esc]</button>
+                </div>
+                <div id="drawer-body" class="drawer__body"></div>
+            </aside>
+        </div>
+
+        <footer class="command-deck">
+            <div class="deck-cell minimap-wrap">
+                <div class="deck-cell__title"><span>SECTOR MAP</span><span id="zoom-readout">52%</span></div>
+                <canvas id="minimap-canvas" width="210" height="132"></canvas>
+            </div>
+
+            <div class="deck-cell">
+                <div class="deck-cell__title">
+                    <span id="inspector-title">SELECTION</span>
+                    <span id="inspector-sub"></span>
+                </div>
+                <div id="inspector-body" class="inspector-body"></div>
+            </div>
+
+            <div class="deck-cell">
+                <div class="deck-cell__title">
+                    <span>COMMANDS</span>
+                    <span id="commands-phase-hint"></span>
+                </div>
+                <div id="actions-grid" class="actions-grid"></div>
+            </div>
+
+            <div class="deck-cell deck-cell--log">
+                <div class="deck-cell__title"><span>EVENTS</span></div>
+                <div id="event-log-list" class="log-list"></div>
+            </div>
+        </footer>
+    </section>
+
+    <div id="ctx-menu" class="ctx-menu" hidden></div>
+    <div id="modal-root"></div>
+</body>
+</html>
