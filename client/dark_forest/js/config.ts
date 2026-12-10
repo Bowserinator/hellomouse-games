@@ -107,14 +107,14 @@ export interface BroadcastMediumDef {
 }
 
 export const PLAYER_COLORS: ReadonlyArray<PlayerColorOption> = [
-    { id: 0, name: 'Phosphor', hex: '#39ff88', dim: '#1f8a4c', bg: '#07140d', border: '#1d5e37' },
-    { id: 1, name: 'Amber', hex: '#ffb020', dim: '#9e6a10', bg: '#140f05', border: '#66450d' },
-    { id: 2, name: 'Cyan', hex: '#2ee8ff', dim: '#158696', bg: '#051216', border: '#155966' },
-    { id: 3, name: 'Crimson', hex: '#ff4d5e', dim: '#9e2632', bg: '#160709', border: '#691b23' },
-    { id: 4, name: 'Magenta', hex: '#f25ce6', dim: '#8c2e85', bg: '#140713', border: '#5c2058' },
-    { id: 5, name: 'Cobalt', hex: '#63a4ff', dim: '#2e5ea1', bg: '#070e18', border: '#214270' },
-    { id: 6, name: 'Lime', hex: '#b8ff38', dim: '#66941a', bg: '#0e1406', border: '#466613' },
-    { id: 7, name: 'Ivory', hex: '#dce6f2', dim: '#7a8796', bg: '#0c0f14', border: '#4a5461' }
+    { id: 0, name: 'Phosphor', hex: '#39ff88', dim: '#1f8a4c', bg: '#151c17', border: '#2a593c' },
+    { id: 1, name: 'Amber', hex: '#ffb020', dim: '#a36e12', bg: '#1c1914', border: '#664918' },
+    { id: 2, name: 'Cyan', hex: '#2ee8ff', dim: '#198899', bg: '#141b1c', border: '#215961' },
+    { id: 3, name: 'Crimson', hex: '#ff4d5e', dim: '#9e2834', bg: '#1c1415', border: '#66242a' },
+    { id: 4, name: 'Magenta', hex: '#f25ce6', dim: '#8c3185', bg: '#1b141b', border: '#5c2659' },
+    { id: 5, name: 'Cobalt', hex: '#63a4ff', dim: '#3662a1', bg: '#15171c', border: '#2b456b' },
+    { id: 6, name: 'Lime', hex: '#b8ff38', dim: '#66941a', bg: '#181c14', border: '#46611c' },
+    { id: 7, name: 'Ivory', hex: '#e0e0e0', dim: '#858585', bg: '#181818', border: '#4f4f4f' }
 ];
 
 export const RACIAL_TRAITS: ReadonlyArray<RacialTraitDef> = [
@@ -323,16 +323,16 @@ export const BUILDINGS: ReadonlyArray<BuildingDef> = [
 ];
 
 export const SHIPS: ReadonlyArray<ShipDef> = [
-    { id: 'scout', name: 'Scout Probe', shortName: 'SCOUT', massCost: 22, energyCost: 16, buildTimeSec: 4, hp: 45, shield: 10, speed: 95, vision: 240, attackDamage: 4, attackRange: 55, attackCooldown: 1.2, fireEnergyCost: 0.5, role: 'scout' },
-    { id: 'corvette', name: 'Corvette', shortName: 'CORV', massCost: 45, energyCost: 30, buildTimeSec: 6, hp: 110, shield: 30, speed: 78, vision: 150, attackDamage: 14, attackRange: 80, attackCooldown: 0.9, fireEnergyCost: 1.5, role: 'combat' },
-    { id: 'frigate', name: 'Frigate', shortName: 'FRIG', massCost: 85, energyCost: 60, buildTimeSec: 9, hp: 230, shield: 70, speed: 62, vision: 165, attackDamage: 28, attackRange: 115, attackCooldown: 1.25, fireEnergyCost: 3, reqTech: 'fusion_propulsion', role: 'combat' },
-    { id: 'carrier', name: 'Carrier', shortName: 'CARR', massCost: 155, energyCost: 110, buildTimeSec: 13, hp: 420, shield: 130, speed: 48, vision: 195, attackDamage: 42, attackRange: 145, attackCooldown: 1.6, fireEnergyCost: 4.5, reqTech: 'fusion_propulsion', role: 'carrier' },
-    { id: 'ecm', name: 'ECM Cruiser', shortName: 'ECM', massCost: 75, energyCost: 80, buildTimeSec: 8, hp: 160, shield: 90, speed: 66, vision: 185, attackDamage: 10, attackRange: 95, attackCooldown: 1.3, fireEnergyCost: 2, reqTech: 'ulb_radio', role: 'ecm', ecmJamRange: 150 },
-    { id: 'silo_ship', name: 'Silo Ship', shortName: 'SILO', massCost: 140, energyCost: 120, buildTimeSec: 12, hp: 210, shield: 60, speed: 46, vision: 155, attackDamage: 56, attackRange: 185, attackCooldown: 2.4, fireEnergyCost: 7, reqTech: 'antimatter_propulsion', role: 'silo' },
-    { id: 'shield_ship', name: 'Shield Cruiser', shortName: 'SHLD', massCost: 110, energyCost: 105, buildTimeSec: 10, hp: 240, shield: 200, speed: 56, vision: 150, attackDamage: 8, attackRange: 80, attackCooldown: 1.5, fireEnergyCost: 1.5, reqTech: 'antimatter_propulsion', role: 'shield', shieldAura: 130 },
-    { id: 'colony_ship', name: 'Colony Ship', shortName: 'COLONY', massCost: 100, energyCost: 75, buildTimeSec: 10, hp: 180, shield: 40, speed: 52, vision: 160, attackDamage: 0, attackRange: 0, attackCooldown: 2, fireEnergyCost: 0, role: 'colony' },
-    { id: 'factory_ship', name: 'Factory Ship', shortName: 'FACT', massCost: 125, energyCost: 90, buildTimeSec: 11, hp: 250, shield: 50, speed: 44, vision: 155, attackDamage: 6, attackRange: 70, attackCooldown: 1.5, fireEnergyCost: 1, reqTech: 'advanced_fab', role: 'factory', reclaimRate: 18 },
-    { id: 'wormhole_cam', name: 'Wormhole Camera', shortName: 'W-CAM', massCost: 40, energyCost: 55, buildTimeSec: 6, hp: 60, shield: 20, speed: 88, vision: 270, attackDamage: 0, attackRange: 0, attackCooldown: 2, fireEnergyCost: 0, reqTech: 'wormhole_probing', role: 'camera' }
+    { id: 'scout', name: 'Scout Probe', shortName: 'SCOUT', massCost: 22, energyCost: 16, buildTimeSec: 4, hp: 45, shield: 10, speed: 48, vision: 240, attackDamage: 4, attackRange: 55, attackCooldown: 1.2, fireEnergyCost: 0.5, role: 'scout' },
+    { id: 'corvette', name: 'Corvette', shortName: 'CORV', massCost: 45, energyCost: 30, buildTimeSec: 6, hp: 110, shield: 30, speed: 39, vision: 150, attackDamage: 14, attackRange: 80, attackCooldown: 0.9, fireEnergyCost: 1.5, role: 'combat' },
+    { id: 'frigate', name: 'Frigate', shortName: 'FRIG', massCost: 85, energyCost: 60, buildTimeSec: 9, hp: 230, shield: 70, speed: 31, vision: 165, attackDamage: 28, attackRange: 115, attackCooldown: 1.25, fireEnergyCost: 3, reqTech: 'fusion_propulsion', role: 'combat' },
+    { id: 'carrier', name: 'Carrier', shortName: 'CARR', massCost: 155, energyCost: 110, buildTimeSec: 13, hp: 420, shield: 130, speed: 24, vision: 195, attackDamage: 42, attackRange: 145, attackCooldown: 1.6, fireEnergyCost: 4.5, reqTech: 'fusion_propulsion', role: 'carrier' },
+    { id: 'ecm', name: 'ECM Cruiser', shortName: 'ECM', massCost: 75, energyCost: 80, buildTimeSec: 8, hp: 160, shield: 90, speed: 33, vision: 185, attackDamage: 10, attackRange: 95, attackCooldown: 1.3, fireEnergyCost: 2, reqTech: 'ulb_radio', role: 'ecm', ecmJamRange: 150 },
+    { id: 'silo_ship', name: 'Silo Ship', shortName: 'SILO', massCost: 140, energyCost: 120, buildTimeSec: 12, hp: 210, shield: 60, speed: 23, vision: 155, attackDamage: 56, attackRange: 185, attackCooldown: 2.4, fireEnergyCost: 7, reqTech: 'antimatter_propulsion', role: 'silo' },
+    { id: 'shield_ship', name: 'Shield Cruiser', shortName: 'SHLD', massCost: 110, energyCost: 105, buildTimeSec: 10, hp: 240, shield: 200, speed: 28, vision: 150, attackDamage: 8, attackRange: 80, attackCooldown: 1.5, fireEnergyCost: 1.5, reqTech: 'antimatter_propulsion', role: 'shield', shieldAura: 130 },
+    { id: 'colony_ship', name: 'Colony Ship', shortName: 'COLONY', massCost: 100, energyCost: 75, buildTimeSec: 10, hp: 180, shield: 40, speed: 26, vision: 160, attackDamage: 0, attackRange: 0, attackCooldown: 2, fireEnergyCost: 0, role: 'colony' },
+    { id: 'factory_ship', name: 'Factory Ship', shortName: 'FACT', massCost: 125, energyCost: 90, buildTimeSec: 11, hp: 250, shield: 50, speed: 22, vision: 155, attackDamage: 6, attackRange: 70, attackCooldown: 1.5, fireEnergyCost: 1, reqTech: 'advanced_fab', role: 'factory', reclaimRate: 18 },
+    { id: 'wormhole_cam', name: 'Wormhole Camera', shortName: 'W-CAM', massCost: 40, energyCost: 55, buildTimeSec: 6, hp: 60, shield: 20, speed: 44, vision: 270, attackDamage: 0, attackRange: 0, attackCooldown: 2, fireEnergyCost: 0, reqTech: 'wormhole_probing', role: 'camera' }
 ];
 
 export const CONFIG = {
@@ -342,20 +342,20 @@ export const CONFIG = {
     MAX_PLAYERS: 8,
 
     GALAXY: {
-        SECTOR_COLS: 6,
-        SECTOR_ROWS: 4,
+        DEFAULT_MAP_SIZE: 18,
+        MIN_MAP_SIZE: 6,
+        MAX_MAP_SIZE: 100,
         SECTOR_SIZE: 420,
-        STARS_PER_SECTOR_MIN: 2,
-        STARS_PER_SECTOR_MAX: 3,
+        BASE_AVG_STARS_PER_SECTOR: 1.25,
         Z_RANGE: 90,
-        NEBULA_COUNT: 7,
-        DUST_COUNT: 9,
-        WORMHOLE_PAIRS: 4
+        NEBULA_BASE_COUNT: 7,
+        DUST_BASE_COUNT: 9,
+        WORMHOLE_BASE_PAIRS: 4
     },
 
     TIMING: {
-        DEFAULT_TURN_SEC: 40,
-        DEFAULT_REALTIME_SEC: 25,
+        DEFAULT_TURN_SEC: 90,
+        DEFAULT_REALTIME_SEC: 45,
         SIM_TICK_HZ: 20,
         SYNC_BROADCAST_HZ: 10,
         PING_INTERVAL_MS: 5000,
@@ -380,6 +380,11 @@ export const CONFIG = {
     },
 
     COMBAT: {
+        COLONY_BASE_HP: 450,
+        COREWORLD_HP_MULT: 10,
+        COREWORLD_DEFENSE_CORVETTE_MULT: 5,
+        COREWORLD_DEFENSE_RANGE: 175,
+        COREWORLD_DEFENSE_COOLDOWN: 1.0,
         DUST_SPEED_DAMAGE_FACTOR: 0.08,
         PULSAR_RADIATION_DPS: 4.5,
         NEBULA_SENSOR_DAMPEN: 0.45,
@@ -410,7 +415,7 @@ export const CONFIG = {
     },
 
     CAMERA: {
-        MIN_ZOOM: 0.24,
+        MIN_ZOOM: 0.06,
         MAX_ZOOM: 2.6,
         DEFAULT_ZOOM: 0.52,
         STRATEGIC_ZOOM_THRESHOLD: 0.46,
@@ -449,10 +454,20 @@ export function getPlayerColor(colorId: number): PlayerColorOption {
     return PLAYER_COLORS[colorId] ?? PLAYER_COLORS[0];
 }
 
-export function getWorldWidth(): number {
-    return CONFIG.GALAXY.SECTOR_COLS * CONFIG.GALAXY.SECTOR_SIZE;
+export function sectorColToLabel(col: number): string {
+    let n = col;
+    let out = '';
+    do {
+        out = String.fromCharCode(65 + (n % 26)) + out;
+        n = Math.floor(n / 26) - 1;
+    } while (n >= 0);
+    return out;
 }
 
-export function getWorldHeight(): number {
-    return CONFIG.GALAXY.SECTOR_ROWS * CONFIG.GALAXY.SECTOR_SIZE;
+export function getWorldWidth(mapSize: number = CONFIG.GALAXY.DEFAULT_MAP_SIZE): number {
+    return mapSize * CONFIG.GALAXY.SECTOR_SIZE;
+}
+
+export function getWorldHeight(mapSize: number = CONFIG.GALAXY.DEFAULT_MAP_SIZE): number {
+    return mapSize * CONFIG.GALAXY.SECTOR_SIZE;
 }

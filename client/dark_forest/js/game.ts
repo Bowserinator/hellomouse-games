@@ -20,13 +20,15 @@ import {
     playSuperweaponAlarm,
     setMuted
 } from './audio.js';
-import { applyThemeColor, bindLobbyControls, renderLobby } from './lobby.js';
-import { renderDrawer, type ChatEntry, type PanelContext } from './panels.js';
-import { GalaxyRenderer, screenToWorld, type CameraState, type RenderOverlayState } from './renderer.js';
+import { applyThemeColor, bindLobbyControls, renderLobby, resetLobbyCache, USERNAME_STORAGE_KEY } from './lobby.js';
+import { renderDrawer, resetDrawerCache, type ChatEntry, type PanelContext } from './panels.js';
+import { openRulesModal } from './pickers.js';
+import { GalaxyRenderer, getBuildingVisualPos, screenToWorld, type CameraState, type RenderOverlayState } from './renderer.js';
+import { FloatingTechTreeWindow } from './techTreeModal.js';
 import type { GameAction, PlayerViewState, VisibleBuilding, VisibleShip, VisibleStar } from './types.js';
 
 const RESUME_KEY = 'dark_forest_resume_token';
-const USERNAME_KEY = 'dark_forest_username';
+const THEME_KEY = 'dark_forest_theme';
 const DEPTH_SCALE_Y = 0.42;
 
 const renderer = new GalaxyRenderer();
@@ -65,15 +67,16 @@ let showBearings = true;
 let panning = false;
 let panStart = { sx: 0, sy: 0, cx: 0, cy: 0 };
 const keysDown = new Set<string>();
-const controlGroups: Record<number, Array<string>> = {};
+const controlGroups = new Map<number, Array<string>>();
 let lastGroupTap = { num: 0, time: 0 };
 
 const chatMessages: Array<ChatEntry> = [];
 let chatSeq = 1;
 
+const techWindow = new FloatingTechTreeWindow(document.getElementById('tech-window-root')!, sendAction);
+
 const panelCtx: PanelContext = {
     drawer: null,
-    techCategory: 'intelligence',
     commsTab: 'inbox',
     attachedCoords: [],
     draftText: '',
@@ -86,14 +89,24 @@ const panelCtx: PanelContext = {
     strategyName: '',
     strategyDeadHand: true,
     strategySteps: [],
+    strategyDraftShipIds: [],
+    strategyDraftSiloId: '',
+    strategyDraftTargetStarId: '',
     chatMessages,
+    controlGroups,
+    accentHex: '#39ff88',
+    accentDim: '#1f8a4c',
     sendAction,
     sendChat,
     focusCoord,
     onRedraw: () => {
-        if (view) renderDrawer(view, panelCtx);
+        if (view) renderDrawer(view, panelCtx, true);
     }
 };
+
+function getMapSize(): number {
+    return view?.settings.mapSize || CONFIG.GALAXY.DEFAULT_MAP_SIZE;
+}
 
 function sendRaw(msg: Record<string, unknown>): void {
     connection?.send(msg);
@@ -123,6 +136,22 @@ function showError(text: string): void {
     banner.hidden = false;
 }
 
+function closeAllModals(): void {
+    const modalRoot = document.getElementById('modal-root')!;
+    modalRoot.replaceChildren();
+    delete modalRoot.dataset.mode;
+
+    const pickerRoot = document.getElementById('picker-modal-root');
+    if (pickerRoot) pickerRoot.replaceChildren();
+
+    closeContextMenu();
+    techWindow.close();
+    panelCtx.drawer = null;
+    resetDrawerCache();
+    const drawerEl = document.getElementById('drawer');
+    if (drawerEl) drawerEl.hidden = true;
+}
+
 function focusCoord(coord: string): void {
     if (!view) return;
     const star = view.stars.find(s => s.coord === coord);
@@ -148,8 +177,9 @@ function centerOnCoreworld(): void {
 
 function fitGalaxy(): void {
     const rect = canvas.getBoundingClientRect();
-    const worldW = getWorldWidth();
-    const worldH = getWorldHeight();
+    const mapSize = getMapSize();
+    const worldW = getWorldWidth(mapSize);
+    const worldH = getWorldHeight(mapSize);
     camera.x = worldW / 2;
     camera.y = worldH / 2;
     camera.zoom = Math.max(
@@ -174,30 +204,17 @@ function renderLobbyChat(): void {
     box.replaceChildren();
     for (const m of chatMessages) {
         const line = document.createElement('div');
-        line.innerHTML = `<strong>${m.sender}:</strong> ${m.text}`;
+        const strong = document.createElement('strong');
+        strong.textContent = `${m.sender}: `;
+        line.append(strong, document.createTextNode(m.text));
         box.append(line);
     }
     box.scrollTop = box.scrollHeight;
 }
 
-function renderControlGroups(): void {
-    const wrap = document.getElementById('control-groups')!;
-    wrap.replaceChildren();
-    for (let i = 1; i <= 9; i++) {
-        const count = (controlGroups[i] ?? []).filter(id => view?.ships.some(s => s.id === id && s.isOwn)).length;
-        const btn = document.createElement('button');
-        btn.type = 'button';
-        btn.className = `cg-btn${count > 0 ? ' cg-btn--filled' : ''}`;
-        btn.textContent = count > 0 ? `${i}:${count}` : String(i);
-        btn.title = `Group ${i} (Ctrl+${i} set)`;
-        btn.onclick = () => recallGroup(i);
-        wrap.append(btn);
-    }
-}
-
 function recallGroup(num: number): void {
     if (!view) return;
-    const ids = (controlGroups[num] ?? []).filter(id => view!.ships.some(s => s.id === id && s.isOwn));
+    const ids = (controlGroups.get(num) ?? []).filter(id => view!.ships.some(s => s.id === id && s.isOwn));
     if (ids.length === 0) return;
     selectedShipIds.clear();
     for (const id of ids) selectedShipIds.add(id);
@@ -216,13 +233,32 @@ function recallGroup(num: number): void {
     renderHud();
 }
 
+function estimateCoreworldDefenseDamage(): number {
+    const me = view?.me;
+    let dmg = SHIP_MAP.corvette.attackDamage * CONFIG.COMBAT.COREWORLD_DEFENSE_CORVETTE_MULT;
+    if (me) {
+        if (me.completedTechs.includes('gamma_lasers')) dmg *= 1.25;
+        if (me.loyalty === 'radicalization') dmg *= 1.35;
+        if (me.completedTechs.includes('antimatter_bombs')) dmg *= 1.3;
+        if (me.completedTechs.includes('rkvs')) dmg *= 1.35;
+        if (me.completedTechs.includes('supernova_bombs')) dmg *= 1.4;
+        if (me.completedTechs.includes('warp_cannon')) dmg *= 1.5;
+    }
+    return Math.round(dmg);
+}
+
 function renderHud(): void {
     if (!view || !view.me) return;
     const me = view.me;
+    const color = getPlayerColor(me.colorId);
+    panelCtx.accentHex = color.hex;
+    panelCtx.accentDim = color.dim;
 
     const phaseBox = document.getElementById('phase-box')!;
     phaseBox.className = `phase-box${view.phase === 'realtime' ? ' phase-box--realtime' : ''}`;
-    document.getElementById('phase-label')!.textContent = view.phase === 'turn' ? `TURN ${view.turn}` : `RT ${view.turn}`;
+    document.getElementById('phase-label')!.textContent = view.phase === 'turn'
+        ? `Planning Phase · T${view.turn}`
+        : `Real-time Phase · T${view.turn}`;
     document.getElementById('res-ap')!.textContent = `${me.ap}/${me.apMax}`;
     document.getElementById('res-mass')!.textContent = String(Math.floor(me.mass));
     document.getElementById('res-energy')!.textContent = String(Math.floor(me.energy));
@@ -234,13 +270,13 @@ function renderHud(): void {
 
     const readyBtn = document.getElementById('btn-end-turn') as HTMLButtonElement;
     readyBtn.disabled = view.phase !== 'turn' || !me.alive;
-    readyBtn.textContent = me.turnReady ? 'Waiting...' : 'End Turn [Space]';
+    readyBtn.textContent = me.turnReady ? 'Waiting...' : 'End Planning [Space]';
     readyBtn.className = me.turnReady ? 'btn-active' : 'btn-primary';
 
+    document.getElementById('btn-tech')!.className = techWindow.isOpen() ? 'btn-active' : '';
     document.getElementById('zoom-readout')!.textContent = `${Math.round(camera.zoom * 100)}%`;
-    document.getElementById('commands-phase-hint')!.textContent = view.phase === 'turn' ? 'PLANNING' : 'REAL-TIME';
+    document.getElementById('commands-phase-hint')!.textContent = view.phase === 'turn' ? 'PLANNING PHASE' : 'REAL-TIME PHASE';
 
-    // Mode banner
     const modeBanner = document.getElementById('map-mode-banner')!;
     const modeText = document.getElementById('map-mode-text')!;
     if (placementMode) {
@@ -256,7 +292,7 @@ function renderHud(): void {
     renderInspector();
     renderCommandActions();
     renderEventLog();
-    renderControlGroups();
+    if (techWindow.isOpen()) techWindow.update(view);
     if (panelCtx.drawer) renderDrawer(view, panelCtx);
     renderEndModal();
 }
@@ -271,7 +307,11 @@ function renderInspector(): void {
     const addStat = (k: string, v: string): void => {
         const row = document.createElement('div');
         row.className = 'stat-row';
-        row.innerHTML = `<span>${k}</span><span>${v}</span>`;
+        const lk = document.createElement('span');
+        lk.textContent = k;
+        const lv = document.createElement('span');
+        lv.textContent = v;
+        row.append(lk, lv);
         bodyEl.append(row);
     };
 
@@ -283,7 +323,8 @@ function renderInspector(): void {
             titleEl.textContent = def?.name ?? s.defId;
             subEl.textContent = s.visibleOwnerLabel;
             addStat('HP / Shield', `${Math.ceil(s.hp)}/${s.maxHp} | ${Math.ceil(s.shield)}/${s.maxShield}`);
-            addStat('Order', s.order?.type.toUpperCase() ?? 'UNKNOWN');
+            const qLen = s.orderQueue?.length ?? 0;
+            addStat('Order', `${s.order?.type.toUpperCase() ?? 'UNKNOWN'}${qLen > 0 ? ` (+${qLen} queued)` : ''}`);
             if (s.isOwn) addStat('IFF Beacon', s.iffOn ? 'ON' : 'OFF (STEALTH)');
         } else {
             titleEl.textContent = `FLEET (${ships.length})`;
@@ -315,10 +356,13 @@ function renderInspector(): void {
         if (star) {
             titleEl.textContent = `${star.coord} ${star.name}`;
             subEl.textContent = star.isCoreworld ? 'COREWORLD' : star.visibleOwnerLabel;
-            addStat('Type', `${star.planetType.replace('_', ' ').toUpperCase()} | Z:${star.z}`);
+            addStat('System', `${star.starClass.replace('_', ' ').toUpperCase()} · ${star.planetCount} planets`);
             addStat('Yield', `M:${star.massRichness}x  E:${star.energyRichness}x`);
             if (star.researchBonus > 0) addStat('Research Bonus', `+${Math.round(star.researchBonus * 100)}%`);
             if (star.ownerId) addStat('Colony HP', `${Math.ceil(star.colonyHp)}/${star.colonyMaxHp}`);
+            if (star.isCoreworld && star.ownerId === view.myPlayerId) {
+                addStat('Defense Battery', `${estimateCoreworldDefenseDamage()} DMG / ${CONFIG.COMBAT.COREWORLD_DEFENSE_RANGE}u`);
+            }
             if (view.me.relocation && view.me.relocation.targetStarId === star.id) {
                 addStat('Relocation', `${view.me.relocation.apProgress}/${view.me.relocation.apRequired} AP (${view.me.relocation.turnsRemaining}T)`);
             }
@@ -353,14 +397,13 @@ function renderCommandActions(): void {
         grid.append(b);
     };
 
-    // Ship commands
     const ownSelectedShips = view.ships.filter(s => selectedShipIds.has(s.id) && s.isOwn);
     if (ownSelectedShips.length > 0) {
         addBtn('Toggle IFF [I]', 'Stealth beacon', false, () => {
             sendAction({ type: 'toggle_unit_iff', playerId: me.id, shipIds: ownSelectedShips.map(s => s.id) });
             playOrderAck();
         });
-        addBtn('Stop [S]', 'Hold position', false, () => {
+        addBtn('Stop [S]', 'Clear queue', false, () => {
             sendAction({
                 type: 'issue_unit_order',
                 playerId: me.id,
@@ -369,6 +412,13 @@ function renderCommandActions(): void {
             });
             playOrderAck();
         });
+        if (ownSelectedShips.length >= 2) {
+            const hasMultiQueue = ownSelectedShips.some(s => (s.orderQueue?.length ?? 0) > 0);
+            addBtn('Spread [Shift+G]', hasMultiQueue ? 'Split to queued' : 'Shift+RClick 2+ first', !hasMultiQueue, () => {
+                sendAction({ type: 'spread_move_units', playerId: me.id, shipIds: ownSelectedShips.map(s => s.id) });
+                playOrderAck();
+            });
+        }
         const nearWreck = view.wrecks.find(w => Math.hypot(w.x - ownSelectedShips[0].x, w.y - ownSelectedShips[0].y) < 360);
         if (nearWreck) {
             addBtn('Reclaim Wreck', `+${nearWreck.massValue}M`, false, () => {
@@ -384,7 +434,6 @@ function renderCommandActions(): void {
         return;
     }
 
-    // Selected own building commands
     if (selectedBuildingId) {
         const b = view.buildings.find(x => x.id === selectedBuildingId && x.isOwn);
         if (b) {
@@ -424,7 +473,6 @@ function renderCommandActions(): void {
         }
     }
 
-    // Selected own star -> build buildings or relocate coreworld
     if (selectedStarId) {
         const star = view.stars.find(s => s.id === selectedStarId);
         if (star && star.ownerId === me.id && !star.destroyed) {
@@ -456,12 +504,11 @@ function renderCommandActions(): void {
         }
     }
 
-    // Default quick global commands
     addBtn('Energy -> Mass [E]', `-${CONFIG.ECONOMY.ENERGY_TO_MASS_COST}E -> +${CONFIG.ECONOMY.ENERGY_TO_MASS_GAIN}M`, me.energy < CONFIG.ECONOMY.ENERGY_TO_MASS_COST, () => {
         sendAction({ type: 'convert_energy_mass', playerId: me.id });
         playOrderAck();
     });
-    addBtn('Tech Tree [T]', `${me.ap} AP avail`, false, () => toggleDrawer('tech'));
+    addBtn('Tech Tree [T]', `${me.ap} AP avail`, false, () => toggleTechWindow());
     addBtn('Broadcast [B]', 'Signals & Diplo', false, () => toggleDrawer('comms'));
     addBtn('Dead-Hand [P]', `${me.strategies.length} plans`, false, () => toggleDrawer('strategy'));
 }
@@ -473,7 +520,9 @@ function renderEventLog(): void {
     for (const ev of [...view.eventLog].reverse().slice(0, 20)) {
         const div = document.createElement('div');
         div.className = 'log-line';
-        div.innerHTML = `<strong>T${ev.turn}</strong> ${ev.text}`;
+        const s = document.createElement('strong');
+        s.textContent = `T${ev.turn} `;
+        div.append(s, document.createTextNode(ev.text));
         list.append(div);
     }
 }
@@ -496,70 +545,49 @@ function renderEndModal(): void {
     backdrop.className = 'modal-backdrop';
     const box = document.createElement('div');
     box.className = 'modal-box';
-    box.innerHTML = `<h2>${winner ? `VICTORY: ${winner.name}` : 'MUTUAL ANNIHILATION'}</h2>
-        <div>Match concluded on Turn ${view.turn}.</div>`;
+    const h2 = document.createElement('h2');
+    h2.textContent = winner ? `VICTORY: ${winner.name}` : 'MUTUAL ANNIHILATION';
+    const sub = document.createElement('div');
+    sub.textContent = `Match concluded on Turn ${view.turn}.`;
+    box.append(h2, sub);
 
     if (isHost) {
         const btn = document.createElement('button');
         btn.type = 'button';
         btn.className = 'btn-primary';
         btn.textContent = 'Return to Lobby';
-        btn.onclick = () => sendAction({ type: 'restart_lobby', playerId: view!.myPlayerId });
+        btn.onclick = () => {
+            root.replaceChildren();
+            delete root.dataset.mode;
+            sendAction({ type: 'restart_lobby', playerId: view!.myPlayerId });
+        };
         box.append(btn);
     }
     backdrop.append(box);
     root.replaceChildren(backdrop);
 }
 
-function openHelpModal(): void {
-    const root = document.getElementById('modal-root')!;
-    root.dataset.mode = 'help';
-    const backdrop = document.createElement('div');
-    backdrop.className = 'modal-backdrop';
-    const box = document.createElement('div');
-    box.className = 'modal-box';
-    box.innerHTML = `
-        <h2>CONTROLS &amp; KEYBINDS</h2>
-        <div class="stat-row"><span>Left Click / Drag</span><span>Select Star, Building, or Fleet Box</span></div>
-        <div class="stat-row"><span>Right Click</span><span>Context Menu / Move / Attack / Colonize</span></div>
-        <div class="stat-row"><span>Middle Drag / WASD</span><span>Pan Galaxy Map</span></div>
-        <div class="stat-row"><span>Scroll / + -</span><span>Strategic Zoom (Icons to Micro Scale)</span></div>
-        <div class="stat-row"><span>Ctrl+1..9 / 1..9</span><span>Assign / Recall Fleet Control Groups</span></div>
-        <div class="stat-row"><span>H / F</span><span>Center Coreworld / Fit Whole Galaxy</span></div>
-        <div class="stat-row"><span>T / B / P</span><span>Tech Tree / Comms &amp; Chat / Dead-Hand Plans</span></div>
-        <div class="stat-row"><span>V / G / I / E / Space</span><span>Sensors / Bearings / Unit IFF / E->M / End Turn</span></div>
-    `;
-    const close = document.createElement('button');
-    close.type = 'button';
-    close.className = 'btn-primary';
-    close.textContent = 'Close';
-    close.onclick = () => {
-        root.replaceChildren();
-        delete root.dataset.mode;
-    };
-    box.append(close);
-    backdrop.append(box);
-    backdrop.onclick = ev => {
-        if (ev.target === backdrop) close.click();
-    };
-    root.replaceChildren(backdrop);
+function toggleTechWindow(): void {
+    techWindow.toggle(view);
+    document.getElementById('btn-tech')!.className = techWindow.isOpen() ? 'btn-active' : '';
 }
 
 function toggleDrawer(kind: PanelContext['drawer']): void {
     panelCtx.drawer = panelCtx.drawer === kind ? null : kind;
+    resetDrawerCache();
     if (panelCtx.drawer === 'comms') {
         unreadChat = 0;
         unreadSignals = 0;
         updateBadges();
     }
-    if (view) renderDrawer(view, panelCtx);
+    if (view) renderDrawer(view, panelCtx, true);
 }
 
 function closeContextMenu(): void {
     ctxMenuEl.hidden = true;
 }
 
-function openContextMenu(sx: number, sy: number, wx: number, wy: number): void {
+function handleMapRightClick(sx: number, sy: number, wx: number, wy: number, ev: MouseEvent): void {
     if (!view || !view.me || !view.me.alive) return;
     const me = view.me;
     const hitStar = findStarAt(wx, wy);
@@ -568,6 +596,93 @@ function openContextMenu(sx: number, sy: number, wx: number, wy: number): void {
     const hitWreck = view.wrecks.find(w => Math.hypot(w.x - wx, w.y - wy) < 24);
     const hitWh = view.wormholes.find(w => !w.collapsed && (Math.hypot(w.ax - wx, w.ay - wy) < 26 || Math.hypot(w.bx - wx, w.by - wy) < 26));
     const ownShips = view.ships.filter(s => selectedShipIds.has(s.id) && s.isOwn);
+    const shipIds = ownShips.map(s => s.id);
+    const colonyShips = ownShips.filter(s => SHIP_MAP[s.defId]?.role === 'colony');
+
+    // Build applicable ship actions at target location
+    const shipActions: Array<{ label: string; run: (append: boolean) => void }> = [];
+    if (ownShips.length > 0) {
+        const destX = hitStar ? hitStar.x : wx;
+        const destY = hitStar ? hitStar.y : wy;
+        const moveAction = {
+            label: `Move ${ownShips.length} ship(s) here`,
+            run: (append: boolean) => {
+                sendAction({ type: 'issue_unit_order', playerId: me.id, shipIds, order: { type: 'move', x: destX, y: destY }, append });
+                playOrderAck();
+            }
+        };
+
+        const specialActions: Array<{ label: string; run: (append: boolean) => void }> = [];
+        if (hitShip && !hitShip.isOwn) {
+            specialActions.push({
+                label: `Attack ${hitShip.visibleOwnerLabel} ship`,
+                run: append => {
+                    sendAction({ type: 'issue_unit_order', playerId: me.id, shipIds, order: { type: 'attack_unit', x: hitShip.x, y: hitShip.y, targetId: hitShip.id }, append });
+                    playOrderAck();
+                }
+            });
+        }
+        if (hitBld && !hitBld.isOwn) {
+            specialActions.push({
+                label: `Attack ${BUILDING_MAP[hitBld.defId]?.shortName ?? 'station'}`,
+                run: append => {
+                    sendAction({ type: 'issue_unit_order', playerId: me.id, shipIds, order: { type: 'attack_building', x: hitBld.x, y: hitBld.y, targetId: hitBld.id }, append });
+                    playOrderAck();
+                }
+            });
+        }
+        if (hitStar && hitStar.ownerId && hitStar.ownerId !== me.id) {
+            specialActions.push({
+                label: `Bombard ${hitStar.coord}`,
+                run: append => {
+                    sendAction({ type: 'issue_unit_order', playerId: me.id, shipIds, order: { type: 'attack_star', x: hitStar.x, y: hitStar.y, targetId: hitStar.id }, append });
+                    playOrderAck();
+                }
+            });
+        }
+        if (hitStar && !hitStar.ownerId && !hitStar.destroyed && colonyShips.length > 0) {
+            specialActions.push({
+                label: `Colonize ${hitStar.coord}`,
+                run: append => {
+                    sendAction({ type: 'issue_unit_order', playerId: me.id, shipIds: colonyShips.map(s => s.id), order: { type: 'colonize', x: hitStar.x, y: hitStar.y, targetId: hitStar.id }, append });
+                    playOrderAck();
+                }
+            });
+        }
+        if (hitWreck) {
+            specialActions.push({
+                label: `Reclaim wreck (+${hitWreck.massValue}M)`,
+                run: append => {
+                    sendAction({ type: 'issue_unit_order', playerId: me.id, shipIds, order: { type: 'reclaim', x: hitWreck.x, y: hitWreck.y, targetId: hitWreck.id }, append });
+                    playOrderAck();
+                }
+            });
+        }
+        if (hitWh && me.completedTechs.includes('wormhole_probing')) {
+            specialActions.push({
+                label: `Sabotage Wormhole ${hitWh.id}`,
+                run: append => {
+                    sendAction({ type: 'issue_unit_order', playerId: me.id, shipIds, order: { type: 'sabotage_wormhole', x: wx, y: wy, targetId: hitWh.id }, append });
+                    playOrderAck();
+                }
+            });
+        }
+
+        // Shift+Right-Click immediately queues primary order (move or contextual target)
+        if (ev.shiftKey && !ev.altKey) {
+            if (specialActions.length > 0) specialActions[0].run(true);
+            else moveAction.run(true);
+            return;
+        }
+
+        shipActions.push(moveAction, ...specialActions);
+
+        // Default action: if ships are selected and only 1 ship action applies, execute immediately
+        if (!ev.altKey && shipActions.length === 1) {
+            shipActions[0].run(false);
+            return;
+        }
+    }
 
     ctxMenuEl.replaceChildren();
     const head = document.createElement('div');
@@ -586,48 +701,8 @@ function openContextMenu(sx: number, sy: number, wx: number, wy: number): void {
         ctxMenuEl.append(b);
     };
 
-    if (ownShips.length > 0) {
-        addItem(`Move ${ownShips.length} ship(s) here`, () => {
-            sendAction({ type: 'issue_unit_order', playerId: me.id, shipIds: ownShips.map(s => s.id), order: { type: 'move', x: wx, y: wy } });
-            playOrderAck();
-        });
-        if (hitShip && !hitShip.isOwn) {
-            addItem(`Attack ${hitShip.visibleOwnerLabel} ship`, () => {
-                sendAction({ type: 'issue_unit_order', playerId: me.id, shipIds: ownShips.map(s => s.id), order: { type: 'attack_unit', x: hitShip.x, y: hitShip.y, targetId: hitShip.id } });
-                playOrderAck();
-            });
-        }
-        if (hitBld && !hitBld.isOwn) {
-            addItem(`Attack ${BUILDING_MAP[hitBld.defId]?.shortName ?? 'station'}`, () => {
-                sendAction({ type: 'issue_unit_order', playerId: me.id, shipIds: ownShips.map(s => s.id), order: { type: 'attack_building', x: hitBld.x, y: hitBld.y, targetId: hitBld.id } });
-                playOrderAck();
-            });
-        }
-        if (hitStar && hitStar.ownerId && hitStar.ownerId !== me.id) {
-            addItem(`Bombard ${hitStar.coord}`, () => {
-                sendAction({ type: 'issue_unit_order', playerId: me.id, shipIds: ownShips.map(s => s.id), order: { type: 'attack_star', x: hitStar.x, y: hitStar.y, targetId: hitStar.id } });
-                playOrderAck();
-            });
-        }
-        const colonyShips = ownShips.filter(s => SHIP_MAP[s.defId]?.role === 'colony');
-        if (hitStar && !hitStar.ownerId && !hitStar.destroyed && colonyShips.length > 0) {
-            addItem(`Colonize ${hitStar.coord}`, () => {
-                sendAction({ type: 'issue_unit_order', playerId: me.id, shipIds: colonyShips.map(s => s.id), order: { type: 'colonize', x: hitStar.x, y: hitStar.y, targetId: hitStar.id } });
-                playOrderAck();
-            });
-        }
-        if (hitWreck) {
-            addItem(`Reclaim wreck (+${hitWreck.massValue}M)`, () => {
-                sendAction({ type: 'issue_unit_order', playerId: me.id, shipIds: ownShips.map(s => s.id), order: { type: 'reclaim', x: hitWreck.x, y: hitWreck.y, targetId: hitWreck.id } });
-                playOrderAck();
-            });
-        }
-        if (hitWh && me.completedTechs.includes('wormhole_probing')) {
-            addItem(`Sabotage Wormhole ${hitWh.id}`, () => {
-                sendAction({ type: 'issue_unit_order', playerId: me.id, shipIds: ownShips.map(s => s.id), order: { type: 'sabotage_wormhole', x: wx, y: wy, targetId: hitWh.id } });
-                playOrderAck();
-            });
-        }
+    for (const act of shipActions) {
+        addItem(act.label, () => act.run(false));
     }
 
     if (hitStar) {
@@ -636,7 +711,8 @@ function openContextMenu(sx: number, sy: number, wx: number, wy: number): void {
             panelCtx.draftTargetStarId = hitStar.id;
             panelCtx.drawer = 'comms';
             panelCtx.commsTab = 'broadcast';
-            renderDrawer(view!, panelCtx);
+            resetDrawerCache();
+            renderDrawer(view!, panelCtx, true);
         });
         if (hitStar.ownerId === me.id && view.phase === 'turn') {
             addItem('Inspect & Build Here', () => {
@@ -670,7 +746,14 @@ function findStarAt(wx: number, wy: number): VisibleStar | undefined {
 function findBuildingAt(wx: number, wy: number): VisibleBuilding | undefined {
     if (!view) return undefined;
     const thresh = Math.max(14, 14 / camera.zoom);
-    return view.buildings.find(b => Math.hypot(b.x - wx, b.y - wy) <= thresh);
+    const isStrategic = camera.zoom < CONFIG.CAMERA.STRATEGIC_ZOOM_THRESHOLD;
+    const nowMs = performance.now();
+    return view.buildings.find(b => {
+        if (isStrategic) return Math.hypot(b.x - wx, b.y - wy) <= thresh;
+        const star = view!.stars.find(s => s.id === b.starId);
+        const pos = getBuildingVisualPos(b, star, nowMs);
+        return Math.hypot(pos.x - wx, pos.y - wy) <= thresh;
+    });
 }
 
 function findShipAt(wx: number, wy: number): VisibleShip | undefined {
@@ -685,7 +768,7 @@ function bindCanvasEvents(): void {
         if (!view) return;
         const rect = canvas.getBoundingClientRect();
         const w = screenToWorld(ev.clientX - rect.left, ev.clientY - rect.top, canvas, camera);
-        openContextMenu(ev.clientX, ev.clientY, w.x, w.y);
+        handleMapRightClick(ev.clientX, ev.clientY, w.x, w.y, ev);
     });
 
     canvas.addEventListener('mousedown', ev => {
@@ -827,10 +910,11 @@ function bindCanvasEvents(): void {
 
     const moveMinimap = (ev: MouseEvent): void => {
         const r = minimap.getBoundingClientRect();
+        const mapSize = getMapSize();
         const nx = Math.max(0, Math.min(1, (ev.clientX - r.left) / r.width));
         const ny = Math.max(0, Math.min(1, (ev.clientY - r.top) / r.height));
-        camera.x = nx * getWorldWidth();
-        camera.y = ny * getWorldHeight();
+        camera.x = nx * getWorldWidth(mapSize);
+        camera.y = ny * getWorldHeight(mapSize);
     };
     let mmDown = false;
     minimap.addEventListener('mousedown', ev => {
@@ -849,13 +933,15 @@ function bindUiAndHotkeys(): void {
     document.getElementById('error-banner-close')!.onclick = () => {
         document.getElementById('error-banner')!.hidden = true;
     };
+    document.getElementById('lobby-rules-btn')!.onclick = () => openRulesModal();
+    document.getElementById('btn-rules')!.onclick = () => openRulesModal();
+
     document.getElementById('btn-end-turn')!.onclick = () => {
         if (view) sendAction({ type: 'end_turn_ready', playerId: view.myPlayerId });
     };
-    document.getElementById('btn-tech')!.onclick = () => toggleDrawer('tech');
+    document.getElementById('btn-tech')!.onclick = () => toggleTechWindow();
     document.getElementById('btn-comms')!.onclick = () => toggleDrawer('comms');
     document.getElementById('btn-strategy')!.onclick = () => toggleDrawer('strategy');
-    document.getElementById('btn-help')!.onclick = () => openHelpModal();
     document.getElementById('drawer-close')!.onclick = () => toggleDrawer(null);
     document.getElementById('map-mode-cancel')!.onclick = () => {
         placementMode = null;
@@ -907,6 +993,10 @@ function bindUiAndHotkeys(): void {
         if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
         if (!view || view.status !== 'playing') return;
 
+        // Ignore game hotkeys if a picker/rules modal is currently open
+        const pickerRoot = document.getElementById('picker-modal-root');
+        if (pickerRoot && pickerRoot.childElementCount > 0) return;
+
         const key = ev.key.toLowerCase();
         keysDown.add(key);
 
@@ -915,19 +1005,29 @@ function bindUiAndHotkeys(): void {
             superweaponTargetMode = null;
             closeContextMenu();
             if (panelCtx.drawer) toggleDrawer(null);
+            if (techWindow.isOpen()) toggleTechWindow();
             renderHud();
         } else if (key === 'h') {
             centerOnCoreworld();
         } else if (key === 'f') {
             fitGalaxy();
         } else if (key === 't') {
-            toggleDrawer('tech');
+            toggleTechWindow();
         } else if (key === 'b') {
             toggleDrawer('comms');
         } else if (key === 'p') {
             toggleDrawer('strategy');
         } else if (key === 'v') {
             sensorBtn.click();
+        } else if (key === 'g' && ev.shiftKey) {
+            ev.preventDefault();
+            const ownIds = [...selectedShipIds].filter(id => view!.ships.some(s => s.id === id && s.isOwn));
+            if (ownIds.length >= 2) {
+                sendAction({ type: 'spread_move_units', playerId: view.myPlayerId, shipIds: ownIds });
+                playOrderAck();
+            } else {
+                showToast('Select 2+ ships and Shift+Right-Click multiple targets first', 'warn');
+            }
         } else if (key === 'g') {
             brgBtn.click();
         } else if (key === 'e') {
@@ -945,8 +1045,8 @@ function bindUiAndHotkeys(): void {
             const num = Number(key);
             if (ev.ctrlKey || ev.metaKey) {
                 ev.preventDefault();
-                controlGroups[num] = [...selectedShipIds];
-                renderControlGroups();
+                controlGroups.set(num, [...selectedShipIds]);
+                showToast(`Assigned ${selectedShipIds.size} ship(s) to Group ${num}`);
             } else {
                 recallGroup(num);
             }
@@ -970,7 +1070,7 @@ function handleServerMessage(msg: Record<string, unknown>): void {
         if (chatMessages.length > 100) chatMessages.shift();
         renderLobbyChat();
         if (panelCtx.drawer === 'comms' && panelCtx.commsTab === 'chat' && view) {
-            renderDrawer(view, panelCtx);
+            renderDrawer(view, panelCtx, true);
         } else if (view?.status === 'playing') {
             unreadChat++;
             updateBadges();
@@ -998,7 +1098,7 @@ function handleServerMessage(msg: Record<string, unknown>): void {
         if (nextView.status === 'playing') {
             if (lastPhase && lastPhase !== nextView.phase) {
                 playPhaseShift(nextView.phase === 'realtime');
-                showToast(nextView.phase === 'realtime' ? `Turn ${nextView.turn}: Real-Time Execution` : `Turn ${nextView.turn}: Planning Phase`);
+                showToast(nextView.phase === 'realtime' ? `Turn ${nextView.turn}: Real-time Phase` : `Turn ${nextView.turn}: Planning Phase`);
             }
             lastPhase = nextView.phase;
 
@@ -1023,7 +1123,7 @@ function handleServerMessage(msg: Record<string, unknown>): void {
 
         if (!savedNameSent && nextView.status === 'lobby') {
             savedNameSent = true;
-            const saved = localStorage.getItem(USERNAME_KEY);
+            const saved = localStorage.getItem(USERNAME_STORAGE_KEY);
             if (saved && nextView.me && saved !== nextView.me.name) {
                 sendRaw({ type: 'USERNAME', username: saved });
             }
@@ -1034,6 +1134,12 @@ function handleServerMessage(msg: Record<string, unknown>): void {
         document.getElementById('game-shell')!.hidden = view.status === 'lobby';
 
         if (view.status === 'lobby') {
+            if (prevStatus && prevStatus !== 'lobby') {
+                closeAllModals();
+                resetLobbyCache();
+            } else {
+                renderEndModal();
+            }
             cameraCentered = false;
             lastPhase = '';
             renderLobby(view, { sendAction, sendRaw });
@@ -1059,9 +1165,9 @@ function frameLoop(nowMs: number): void {
         if (keysDown.has('a') || keysDown.has('arrowleft')) camera.x -= pan;
         if (keysDown.has('d') || keysDown.has('arrowright')) camera.x += pan;
 
-        // Clamp camera lightly around galaxy bounds
-        camera.x = Math.max(-200, Math.min(getWorldWidth() + 200, camera.x));
-        camera.y = Math.max(-200, Math.min(getWorldHeight() + 200, camera.y));
+        const mapSize = getMapSize();
+        camera.x = Math.max(-200, Math.min(getWorldWidth(mapSize) + 200, camera.x));
+        camera.y = Math.max(-200, Math.min(getWorldHeight(mapSize) + 200, camera.y));
 
         const remSec = Math.max(0, Math.ceil((view.phaseEndsAt - (Date.now() + serverTimeOffset)) / 1000));
         const timerEl = document.getElementById('phase-timer');
@@ -1091,6 +1197,12 @@ function frameLoop(nowMs: number): void {
 }
 
 function init(): void {
+    try {
+        localStorage.setItem(THEME_KEY, 'dark');
+    } catch {
+        // Ignore storage errors
+    }
+
     bindLobbyControls({ sendAction, sendRaw }, () => view?.myPlayerId ?? '');
     bindCanvasEvents();
     bindUiAndHotkeys();

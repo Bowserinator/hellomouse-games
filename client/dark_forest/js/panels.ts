@@ -1,18 +1,17 @@
-/** Slide-over terminal drawers for Tech & Loyalty, Comms & Diplomacy, and Strategy/Dead-Hand Planning. */
+/** Slide-over terminal drawers for Comms & Diplomacy and Strategy/Dead-Hand Planning. */
 
 import {
     BROADCAST_MEDIUMS,
     BUILDING_MAP,
-    LOYALTY_DOCTRINES,
     TECH_MAP,
-    TECH_TREE,
-    type BroadcastMedium,
-    type TechCategory
+    type BroadcastMedium
 } from './config.js';
 import { getMaxBroadcastChars } from './engine.js';
+import { openShipPickerModal, openStarPickerModal, openTechPickerModal } from './pickers.js';
+import { getTechIconDataUrl } from './sprites.js';
 import type { GameAction, PlayerViewState, StrategyStep } from './types.js';
 
-export type DrawerKind = null | 'tech' | 'comms' | 'strategy';
+export type DrawerKind = null | 'comms' | 'strategy';
 export type CommsTab = 'inbox' | 'broadcast' | 'diplomacy' | 'chat';
 
 export interface ChatEntry {
@@ -23,7 +22,6 @@ export interface ChatEntry {
 
 export interface PanelContext {
     drawer: DrawerKind;
-    techCategory: TechCategory | 'loyalty';
     commsTab: CommsTab;
     attachedCoords: Array<string>;
     draftText: string;
@@ -36,49 +34,70 @@ export interface PanelContext {
     strategyName: string;
     strategyDeadHand: boolean;
     strategySteps: Array<StrategyStep>;
+    strategyDraftShipIds: Array<string>;
+    strategyDraftSiloId: string;
+    strategyDraftTargetStarId: string;
     chatMessages: Array<ChatEntry>;
+    controlGroups: Map<number, Array<string>>;
+    accentHex: string;
+    accentDim: string;
     sendAction: (action: GameAction) => void;
     sendChat: (text: string) => void;
     focusCoord: (coord: string) => void;
     onRedraw: () => void;
 }
 
-const TECH_CATEGORIES: ReadonlyArray<{ id: TechCategory | 'loyalty'; label: string }> = [
-    { id: 'intelligence', label: 'Intel' },
-    { id: 'communication', label: 'Comms' },
-    { id: 'propulsion', label: 'Drive' },
-    { id: 'weapons', label: 'Weapons' },
-    { id: 'production', label: 'Prod' },
-    { id: 'loyalty', label: 'Loyalty' }
-];
+let lastDrawerSig = '';
 
-export function renderDrawer(view: PlayerViewState, ctx: PanelContext): void {
+function computeDrawerSignature(view: PlayerViewState, ctx: PanelContext): string {
+    const me = view.me;
+    if (!ctx.drawer || !me) return 'closed';
+    if (ctx.drawer === 'comms') {
+        if (ctx.commsTab === 'inbox') {
+            return `comms:inbox:${view.inbox.length}:${view.inbox.map(m => `${m.id}:${m.researchOffer?.accepted}:${m.researchOffer?.rejected}`).join(',')}`;
+        }
+        if (ctx.commsTab === 'broadcast') {
+            return `comms:broadcast:${ctx.draftMedium}:${ctx.draftRecipientId}:${ctx.draftTargetStarId}:${ctx.draftShareTechId}:${ctx.draftFalsify}:${ctx.draftEncrypted}:${ctx.attachedCoords.join(',')}:${me.completedTechs.length}:${me.keyExchangedWith.join(',')}:${view.players.map(p => `${p.id}:${p.alive}:${p.keyExchanged}`).join(',')}`;
+        }
+        if (ctx.commsTab === 'diplomacy') {
+            return `comms:diplo:${view.phase}:${me.ap >= 3}:${me.iffSharedWith.join(',')}:${me.keyExchangedWith.join(',')}:${me.pendingKeyRequestsFrom.join(',')}:${view.players.map(p => `${p.id}:${p.alive}:${p.keyExchanged}`).join(',')}`;
+        }
+        return `comms:chat:${ctx.chatMessages.length}`;
+    }
+    const silos = view.buildings.filter(b => b.isOwn && b.completed && BUILDING_MAP[b.defId]?.isSuperweapon && !b.superweaponFired).map(b => b.id).join(',');
+    return `strategy:${me.strategies.map(s => `${s.id}:${s.executed}:${s.steps.length}`).join(',')}:${ctx.strategySteps.length}:${ctx.strategyDraftShipIds.join(',')}:${ctx.strategyDraftSiloId}:${ctx.strategyDraftTargetStarId}:${silos}`;
+}
+
+export function resetDrawerCache(): void {
+    lastDrawerSig = '';
+}
+
+export function renderDrawer(view: PlayerViewState, ctx: PanelContext, force = false): void {
     const drawerEl = document.getElementById('drawer')!;
     const tabsEl = document.getElementById('drawer-tabs')!;
     const bodyEl = document.getElementById('drawer-body')!;
 
     if (!ctx.drawer || !view.me) {
         drawerEl.hidden = true;
+        lastDrawerSig = 'closed';
         return;
     }
+
+    const sig = computeDrawerSignature(view, ctx);
+    if (!force && sig === lastDrawerSig) return;
+
+    // Never destroy an open select/input inside the drawer during passive background updates
+    if (!force && drawerEl.contains(document.activeElement)) {
+        const tag = document.activeElement?.tagName;
+        if (tag === 'SELECT' || tag === 'INPUT' || tag === 'TEXTAREA') return;
+    }
+    lastDrawerSig = sig;
+
     drawerEl.hidden = false;
     tabsEl.replaceChildren();
     bodyEl.replaceChildren();
 
-    if (ctx.drawer === 'tech') {
-        for (const cat of TECH_CATEGORIES) {
-            const btn = document.createElement('button');
-            btn.type = 'button';
-            btn.textContent = cat.label;
-            if (ctx.techCategory === cat.id) btn.className = 'btn-active';
-            btn.onclick = () => {
-                ctx.techCategory = cat.id;
-                ctx.onRedraw();
-            };
-            tabsEl.append(btn);
-        }
-        renderTechBody(bodyEl, view, ctx);
-    } else if (ctx.drawer === 'comms') {
+    if (ctx.drawer === 'comms') {
         const tabs: ReadonlyArray<{ id: CommsTab; label: string }> = [
             { id: 'inbox', label: `Signals (${view.inbox.length})` },
             { id: 'broadcast', label: 'Transmit' },
@@ -92,6 +111,7 @@ export function renderDrawer(view: PlayerViewState, ctx: PanelContext): void {
             if (ctx.commsTab === t.id) btn.className = 'btn-active';
             btn.onclick = () => {
                 ctx.commsTab = t.id;
+                lastDrawerSig = '';
                 ctx.onRedraw();
             };
             tabsEl.append(btn);
@@ -102,109 +122,10 @@ export function renderDrawer(view: PlayerViewState, ctx: PanelContext): void {
         else renderChatBody(bodyEl, ctx);
     } else if (ctx.drawer === 'strategy') {
         const title = document.createElement('span');
-        title.style.fontWeight = '700';
-        title.textContent = 'STRATEGY & DEAD-HAND PLANNER';
+        title.className = 'drawer__title';
+        title.textContent = 'STRATEGY & DEAD-HAND';
         tabsEl.append(title);
         renderStrategyBody(bodyEl, view, ctx);
-    }
-}
-
-function renderTechBody(body: HTMLElement, view: PlayerViewState, ctx: PanelContext): void {
-    const me = view.me!;
-    const canSpend = view.phase === 'turn' && me.ap > 0;
-
-    if (ctx.techCategory === 'loyalty') {
-        for (const doc of LOYALTY_DOCTRINES) {
-            const done = me.loyalty === doc.id;
-            const locked = me.loyalty !== 'none' && !done;
-            const prog = me.loyaltyProgress[doc.id] ?? 0;
-            const card = document.createElement('div');
-            card.className = `tech-item${done ? ' tech-item--done' : locked ? ' tech-item--locked' : ''}`;
-
-            const top = document.createElement('div');
-            top.className = 'tech-item__top';
-            top.innerHTML = `<strong>${doc.name}</strong><span>${done ? 'ACTIVE' : `${prog}/${doc.apCost} AP`}</span>`;
-
-            const eff = document.createElement('div');
-            eff.className = 'tech-item__effect';
-            eff.textContent = doc.summary;
-
-            const track = document.createElement('div');
-            track.className = 'progress-track';
-            const fill = document.createElement('div');
-            fill.className = 'progress-fill';
-            fill.style.width = `${Math.min(100, Math.round(((done ? doc.apCost : prog) / doc.apCost) * 100))}%`;
-            track.append(fill);
-
-            card.append(top, eff, track);
-            if (!done && !locked) {
-                const row = document.createElement('div');
-                row.style.display = 'flex';
-                row.style.gap = '6px';
-                for (const amt of [2, 5, me.ap]) {
-                    const b = document.createElement('button');
-                    b.type = 'button';
-                    b.disabled = !canSpend || amt <= 0;
-                    b.textContent = amt === me.ap ? `All (${me.ap})` : `+${amt} AP`;
-                    b.onclick = () => ctx.sendAction({ type: 'spend_ap_loyalty', playerId: me.id, doctrineId: doc.id, amount: amt });
-                    row.append(b);
-                }
-                card.append(row);
-            }
-            body.append(card);
-        }
-        return;
-    }
-
-    const items = TECH_TREE.filter(t => t.category === ctx.techCategory);
-    for (const tech of items) {
-        const done = me.completedTechs.includes(tech.id);
-        const prereqsMet = tech.prereqs.every(r => me.completedTechs.includes(r));
-        const prog = me.techProgress[tech.id] ?? 0;
-        const discount = me.discountedTechs[tech.id] ? Math.round(me.discountedTechs[tech.id] * 100) : 0;
-        const approxCost = Math.max(4, Math.round(tech.apCost * (1 - (me.discountedTechs[tech.id] ?? 0))));
-
-        const card = document.createElement('div');
-        card.className = `tech-item${done ? ' tech-item--done' : !prereqsMet ? ' tech-item--locked' : ''}`;
-
-        const top = document.createElement('div');
-        top.className = 'tech-item__top';
-        const statusStr = done ? 'DONE' : `${prog}/${approxCost} AP${discount > 0 ? ` (-${discount}%)` : ''}`;
-        top.innerHTML = `<strong>T${tech.tier} ${tech.name}</strong><span>${statusStr}</span>`;
-
-        const eff = document.createElement('div');
-        eff.className = 'tech-item__effect';
-        eff.textContent = tech.effect;
-
-        const track = document.createElement('div');
-        track.className = 'progress-track';
-        const fill = document.createElement('div');
-        fill.className = 'progress-fill';
-        fill.style.width = `${Math.min(100, Math.round(((done ? approxCost : prog) / Math.max(1, approxCost)) * 100))}%`;
-        track.append(fill);
-
-        card.append(top, eff, track);
-
-        if (!prereqsMet && !done) {
-            const req = document.createElement('div');
-            req.className = 'tech-item__effect';
-            req.textContent = `Requires: ${tech.prereqs.map(id => TECH_MAP[id]?.name ?? id).join(', ')}`;
-            card.append(req);
-        } else if (!done) {
-            const row = document.createElement('div');
-            row.style.display = 'flex';
-            row.style.gap = '6px';
-            for (const amt of [2, 6, me.ap]) {
-                const b = document.createElement('button');
-                b.type = 'button';
-                b.disabled = !canSpend || amt <= 0;
-                b.textContent = amt === me.ap ? `All (${me.ap})` : `+${amt} AP`;
-                b.onclick = () => ctx.sendAction({ type: 'spend_ap_research', playerId: me.id, techId: tech.id, amount: amt });
-                row.append(b);
-            }
-            card.append(row);
-        }
-        body.append(card);
     }
 }
 
@@ -248,9 +169,7 @@ function renderInboxBody(body: HTMLElement, view: PlayerViewState, ctx: PanelCon
 
         if (msg.researchOffer && !msg.researchOffer.accepted && !msg.researchOffer.rejected) {
             const offerRow = document.createElement('div');
-            offerRow.style.display = 'flex';
-            offerRow.style.gap = '6px';
-            offerRow.style.alignItems = 'center';
+            offerRow.className = 'inline-row';
             const lbl = document.createElement('span');
             lbl.textContent = `Research share: ${TECH_MAP[msg.researchOffer.techId]?.name ?? msg.researchOffer.techId}`;
             const acc = document.createElement('button');
@@ -293,6 +212,7 @@ function renderBroadcastBody(body: HTMLElement, view: PlayerViewState, ctx: Pane
     medSel.value = ctx.draftMedium;
     medSel.onchange = () => {
         ctx.draftMedium = medSel.value as BroadcastMedium;
+        lastDrawerSig = '';
         ctx.onRedraw();
     };
     medField.append(medLabel, medSel);
@@ -301,7 +221,7 @@ function renderBroadcastBody(body: HTMLElement, view: PlayerViewState, ctx: Pane
     const recField = document.createElement('div');
     recField.className = 'field';
     const recLabel = document.createElement('label');
-    recLabel.textContent = 'Recipient / Target Star';
+    recLabel.textContent = 'Recipient';
     const recSel = document.createElement('select');
     recSel.add(new Option('All / Unaddressed', ''));
     for (const p of view.players) {
@@ -311,28 +231,48 @@ function renderBroadcastBody(body: HTMLElement, view: PlayerViewState, ctx: Pane
     recSel.value = ctx.draftRecipientId;
     recSel.onchange = () => {
         ctx.draftRecipientId = recSel.value;
+        lastDrawerSig = '';
         ctx.onRedraw();
     };
     recField.append(recLabel, recSel);
 
-    // Target star selector for point-to-point
-    const starSel = document.createElement('select');
-    starSel.add(new Option('No star target', ''));
-    for (const s of view.stars) {
-        starSel.add(new Option(`${s.coord} - ${s.name}`, s.id));
-    }
-    starSel.value = ctx.draftTargetStarId;
-    starSel.onchange = () => {
-        ctx.draftTargetStarId = starSel.value;
+    // Target Star via interactive Map Modal
+    const starField = document.createElement('div');
+    starField.className = 'field';
+    const starLbl = document.createElement('label');
+    starLbl.textContent = 'Target Star (Point-to-Point)';
+    const chosenStar = ctx.draftTargetStarId ? view.stars.find(s => s.id === ctx.draftTargetStarId) : undefined;
+    const starRow = document.createElement('div');
+    starRow.className = 'inline-row';
+    const pickStarBtn = document.createElement('button');
+    pickStarBtn.type = 'button';
+    pickStarBtn.className = 'picker-trigger';
+    pickStarBtn.textContent = chosenStar ? `${chosenStar.coord} · ${chosenStar.name}` : 'Pick Target Star on Map...';
+    pickStarBtn.onclick = () => {
+        openStarPickerModal(view, 'PICK TRANSMISSION TARGET STAR', ctx.draftTargetStarId || null, ctx.accentHex, ctx.accentDim, star => {
+            ctx.draftTargetStarId = star?.id ?? '';
+            lastDrawerSig = '';
+            ctx.onRedraw();
+        });
     };
-    recField.append(starSel);
+    starRow.append(pickStarBtn);
+    if (chosenStar) {
+        const clr = document.createElement('button');
+        clr.type = 'button';
+        clr.textContent = '×';
+        clr.onclick = () => {
+            ctx.draftTargetStarId = '';
+            lastDrawerSig = '';
+            ctx.onRedraw();
+        };
+        starRow.append(clr);
+    }
+    starField.append(starLbl, starRow);
 
     // Encryption toggle
     const canEncrypt = Boolean(ctx.draftRecipientId && me.keyExchangedWith.includes(ctx.draftRecipientId));
     const encRow = document.createElement('label');
-    encRow.style.display = 'flex';
-    encRow.style.alignItems = 'center';
-    encRow.style.gap = '8px';
+    encRow.className = 'check-row';
     const encCheck = document.createElement('input');
     encCheck.type = 'checkbox';
     encCheck.disabled = !canEncrypt;
@@ -358,12 +298,9 @@ function renderBroadcastBody(body: HTMLElement, view: PlayerViewState, ctx: Pane
     };
     textField.append(textLabel, textarea);
 
-    // Attached coordinates
+    // Attached coordinates with Map Picker button
     const coordWrap = document.createElement('div');
-    coordWrap.style.display = 'flex';
-    coordWrap.style.flexWrap = 'wrap';
-    coordWrap.style.gap = '6px';
-    coordWrap.style.alignItems = 'center';
+    coordWrap.className = 'inline-row';
     const cLabel = document.createElement('span');
     cLabel.style.color = 'var(--ink-muted)';
     cLabel.textContent = 'Coords:';
@@ -374,32 +311,71 @@ function renderBroadcastBody(body: HTMLElement, view: PlayerViewState, ctx: Pane
         b.textContent = `${c} ×`;
         b.onclick = () => {
             ctx.attachedCoords = ctx.attachedCoords.filter(x => x !== c);
+            lastDrawerSig = '';
             ctx.onRedraw();
         };
         coordWrap.append(b);
     }
+    const addCoordBtn = document.createElement('button');
+    addCoordBtn.type = 'button';
+    addCoordBtn.textContent = '+ Pick Coord';
+    addCoordBtn.onclick = () => {
+        openStarPickerModal(view, 'ATTACH STAR COORDINATE', null, ctx.accentHex, ctx.accentDim, star => {
+            if (star && !ctx.attachedCoords.includes(star.coord)) {
+                ctx.attachedCoords.push(star.coord);
+                lastDrawerSig = '';
+                ctx.onRedraw();
+            }
+        });
+    };
+    coordWrap.append(addCoordBtn);
 
-    // Optional Research Share / Falsify
+    // Research Share via shared Tech Tree Modal
     const shareField = document.createElement('div');
     shareField.className = 'field';
     const shareLabel = document.createElement('label');
     shareLabel.textContent = 'Attach Research Data';
-    const shareSel = document.createElement('select');
-    shareSel.add(new Option('None', ''));
-    for (const t of TECH_TREE) {
-        const owned = me.completedTechs.includes(t.id);
-        shareSel.add(new Option(`${t.name}${owned ? ' [KNOWN]' : ' [BLUFF ONLY]'}`, t.id));
+
+    const chosenTech = ctx.draftShareTechId ? TECH_MAP[ctx.draftShareTechId] : undefined;
+    const shareRow = document.createElement('div');
+    shareRow.className = 'inline-row';
+    const pickTechBtn = document.createElement('button');
+    pickTechBtn.type = 'button';
+    pickTechBtn.className = 'picker-trigger';
+    if (chosenTech) {
+        const icon = document.createElement('img');
+        icon.src = getTechIconDataUrl(chosenTech.id);
+        icon.width = 16;
+        icon.height = 16;
+        icon.className = 'inline-tech-icon';
+        const owned = me.completedTechs.includes(chosenTech.id);
+        pickTechBtn.append(icon, ` ${chosenTech.name} ${owned ? '[KNOWN]' : '[BLUFF]'}`);
+    } else {
+        pickTechBtn.textContent = 'Pick Research on Tech Tree...';
     }
-    shareSel.value = ctx.draftShareTechId;
-    shareSel.onchange = () => {
-        ctx.draftShareTechId = shareSel.value;
-        if (shareSel.value && !me.completedTechs.includes(shareSel.value)) ctx.draftFalsify = true;
-        ctx.onRedraw();
+    pickTechBtn.onclick = () => {
+        openTechPickerModal(view, ctx.draftShareTechId, techId => {
+            ctx.draftShareTechId = techId;
+            if (techId && !me.completedTechs.includes(techId)) ctx.draftFalsify = true;
+            lastDrawerSig = '';
+            ctx.onRedraw();
+        });
     };
+    shareRow.append(pickTechBtn);
+    if (chosenTech) {
+        const clr = document.createElement('button');
+        clr.type = 'button';
+        clr.textContent = '×';
+        clr.onclick = () => {
+            ctx.draftShareTechId = '';
+            lastDrawerSig = '';
+            ctx.onRedraw();
+        };
+        shareRow.append(clr);
+    }
+
     const falsifyRow = document.createElement('label');
-    falsifyRow.style.display = 'flex';
-    falsifyRow.style.alignItems = 'center';
-    falsifyRow.style.gap = '8px';
+    falsifyRow.className = 'check-row';
     const falsifyCheck = document.createElement('input');
     falsifyCheck.type = 'checkbox';
     falsifyCheck.checked = ctx.draftFalsify;
@@ -407,7 +383,7 @@ function renderBroadcastBody(body: HTMLElement, view: PlayerViewState, ctx: Pane
         ctx.draftFalsify = falsifyCheck.checked;
     };
     falsifyRow.append(falsifyCheck, 'Falsify data (sabotages completion)');
-    shareField.append(shareLabel, shareSel, falsifyRow);
+    shareField.append(shareLabel, shareRow, falsifyRow);
 
     const sendBtn = document.createElement('button');
     sendBtn.type = 'button';
@@ -429,12 +405,14 @@ function renderBroadcastBody(body: HTMLElement, view: PlayerViewState, ctx: Pane
         ctx.draftText = '';
         ctx.attachedCoords = [];
         ctx.draftShareTechId = '';
+        ctx.draftTargetStarId = '';
         ctx.draftFalsify = false;
         ctx.commsTab = 'inbox';
+        lastDrawerSig = '';
         ctx.onRedraw();
     };
 
-    block.append(medField, recField, encRow, textField, coordWrap, shareField, sendBtn);
+    block.append(medField, recField, starField, encRow, textField, coordWrap, shareField, sendBtn);
     body.append(block);
 }
 
@@ -449,11 +427,8 @@ function renderDiplomacyBody(body: HTMLElement, view: PlayerViewState, ctx: Pane
         head.innerHTML = `<span>${p.name}</span><span>${p.alive ? 'ACTIVE' : 'ELIMINATED'}</span>`;
 
         const row = document.createElement('div');
-        row.style.display = 'flex';
-        row.style.flexWrap = 'wrap';
-        row.style.gap = '6px';
+        row.className = 'inline-row';
 
-        // Key exchange
         const keyBtn = document.createElement('button');
         keyBtn.type = 'button';
         if (p.keyExchanged) {
@@ -479,7 +454,6 @@ function renderDiplomacyBody(body: HTMLElement, view: PlayerViewState, ctx: Pane
             });
         }
 
-        // IFF Share toggle
         const sharing = me.iffSharedWith.includes(p.id);
         const iffBtn = document.createElement('button');
         iffBtn.type = 'button';
@@ -488,7 +462,6 @@ function renderDiplomacyBody(body: HTMLElement, view: PlayerViewState, ctx: Pane
         iffBtn.textContent = sharing ? 'IFF: Shared' : 'Share IFF';
         iffBtn.onclick = () => ctx.sendAction({ type: 'toggle_iff_share', playerId: me.id, otherPlayerId: p.id });
 
-        // Donate AP (Turn phase)
         const apBtn = document.createElement('button');
         apBtn.type = 'button';
         apBtn.disabled = !p.alive || view.phase !== 'turn' || me.ap < 3;
@@ -509,7 +482,9 @@ function renderChatBody(body: HTMLElement, ctx: PanelContext): void {
     list.className = 'chat-messages';
     for (const m of ctx.chatMessages) {
         const line = document.createElement('div');
-        line.innerHTML = `<strong>${m.sender}:</strong> ${m.text}`;
+        const strong = document.createElement('strong');
+        strong.textContent = `${m.sender}: `;
+        line.append(strong, document.createTextNode(m.text));
         list.append(line);
     }
 
@@ -539,7 +514,6 @@ function renderChatBody(body: HTMLElement, ctx: PanelContext): void {
 function renderStrategyBody(body: HTMLElement, view: PlayerViewState, ctx: PanelContext): void {
     const me = view.me!;
 
-    // Existing saved strategies
     for (const plan of me.strategies) {
         const card = document.createElement('div');
         card.className = 'term-block';
@@ -548,8 +522,7 @@ function renderStrategyBody(body: HTMLElement, view: PlayerViewState, ctx: Panel
         head.innerHTML = `<span>${plan.name}${plan.deadHand ? ' [DEAD-HAND]' : ''}</span><span>${plan.executed ? 'EXECUTED' : `${plan.steps.length} steps`}</span>`;
 
         const row = document.createElement('div');
-        row.style.display = 'flex';
-        row.style.gap = '6px';
+        row.className = 'inline-row';
         const execBtn = document.createElement('button');
         execBtn.type = 'button';
         execBtn.className = 'btn-primary';
@@ -568,7 +541,6 @@ function renderStrategyBody(body: HTMLElement, view: PlayerViewState, ctx: Panel
         body.append(card);
     }
 
-    // Create new strategy
     const builder = document.createElement('div');
     builder.className = 'term-block';
     const bHead = document.createElement('div');
@@ -585,9 +557,7 @@ function renderStrategyBody(body: HTMLElement, view: PlayerViewState, ctx: Panel
     };
 
     const dhLabel = document.createElement('label');
-    dhLabel.style.display = 'flex';
-    dhLabel.style.alignItems = 'center';
-    dhLabel.style.gap = '8px';
+    dhLabel.className = 'check-row';
     const dhCheck = document.createElement('input');
     dhCheck.type = 'checkbox';
     dhCheck.checked = ctx.strategyDeadHand;
@@ -596,41 +566,108 @@ function renderStrategyBody(body: HTMLElement, view: PlayerViewState, ctx: Panel
     };
     dhLabel.append(dhCheck, 'Trigger automatically if Coreworld is destroyed (Dead-Hand)');
 
-    // Step adder
-    const ownSilos = view.buildings.filter(b => b.isOwn && b.completed && BUILDING_MAP[b.defId]?.isSuperweapon && !b.superweaponFired);
-    const ownShips = view.ships.filter(s => s.isOwn);
-    const srcSel = document.createElement('select');
-    for (const s of ownSilos) srcSel.add(new Option(`Silo: ${BUILDING_MAP[s.defId].shortName}`, `sw:${s.id}`));
-    for (const u of ownShips.slice(0, 12)) srcSel.add(new Option(`Ship: ${u.defId} (${u.id})`, `sh:${u.id}`));
-
-    const tgtSel = document.createElement('select');
-    for (const st of view.stars) tgtSel.add(new Option(`${st.coord} ${st.name}`, st.id));
-
-    const addStepBtn = document.createElement('button');
-    addStepBtn.type = 'button';
-    addStepBtn.textContent = 'Add Order Step';
-    addStepBtn.disabled = srcSel.options.length === 0;
-    addStepBtn.onclick = () => {
-        const raw = srcSel.value;
-        if (!raw || !tgtSel.value) return;
-        const [prefix, id] = raw.split(':');
-        ctx.strategySteps.push({
-            kind: prefix === 'sw' ? 'launch_superweapon' : 'order_fleet',
-            sourceId: id,
-            targetStarId: tgtSel.value
+    // Target star picked visually via Map Modal
+    const targetStar = ctx.strategyDraftTargetStarId
+        ? view.stars.find(s => s.id === ctx.strategyDraftTargetStarId)
+        : undefined;
+    const pickTargetBtn = document.createElement('button');
+    pickTargetBtn.type = 'button';
+    pickTargetBtn.className = 'picker-trigger';
+    pickTargetBtn.textContent = targetStar
+        ? `Target Star: ${targetStar.coord} · ${targetStar.name}`
+        : 'Pick Target Star on Map...';
+    pickTargetBtn.onclick = () => {
+        openStarPickerModal(view, 'PICK DEAD-HAND / STRATEGY TARGET STAR', ctx.strategyDraftTargetStarId || null, ctx.accentHex, ctx.accentDim, star => {
+            ctx.strategyDraftTargetStarId = star?.id ?? '';
+            lastDrawerSig = '';
+            ctx.onRedraw();
         });
+    };
+
+    // Fleet ship selection via interactive Ship Picker Map Modal
+    const validDraftShips = ctx.strategyDraftShipIds.filter(id => view.ships.some(s => s.id === id && s.isOwn));
+    const pickShipsBtn = document.createElement('button');
+    pickShipsBtn.type = 'button';
+    pickShipsBtn.className = 'picker-trigger';
+    pickShipsBtn.textContent = validDraftShips.length > 0
+        ? `Ships Selected: ${validDraftShips.length} (Edit on Map...)`
+        : 'Pick Ships on Map...';
+    pickShipsBtn.onclick = () => {
+        openShipPickerModal(view, 'SELECT SHIPS FOR STRATEGY STEP', validDraftShips, ctx.controlGroups, ctx.accentHex, ctx.accentDim, ids => {
+            ctx.strategyDraftShipIds = ids;
+            lastDrawerSig = '';
+            ctx.onRedraw();
+        });
+    };
+
+    const addFleetBtn = document.createElement('button');
+    addFleetBtn.type = 'button';
+    addFleetBtn.textContent = `Add Fleet Strike (${validDraftShips.length} ships)`;
+    addFleetBtn.disabled = validDraftShips.length === 0 || !targetStar;
+    addFleetBtn.onclick = () => {
+        if (!targetStar) return;
+        for (const sid of validDraftShips) {
+            ctx.strategySteps.push({
+                kind: 'order_fleet',
+                sourceId: sid,
+                targetStarId: targetStar.id
+            });
+        }
+        ctx.strategyDraftShipIds = [];
+        lastDrawerSig = '';
         ctx.onRedraw();
     };
 
+    // Superweapon silos (optional)
+    const ownSilos = view.buildings.filter(b => b.isOwn && b.completed && BUILDING_MAP[b.defId]?.isSuperweapon && !b.superweaponFired);
+    const siloWrap = document.createElement('div');
+    siloWrap.className = 'inline-row';
+    if (ownSilos.length > 0) {
+        const siloSel = document.createElement('select');
+        for (const s of ownSilos) siloSel.add(new Option(`Silo: ${BUILDING_MAP[s.defId].shortName} (${s.id})`, s.id));
+        if (!ctx.strategyDraftSiloId || !ownSilos.some(s => s.id === ctx.strategyDraftSiloId)) {
+            ctx.strategyDraftSiloId = ownSilos[0].id;
+        }
+        siloSel.value = ctx.strategyDraftSiloId;
+        siloSel.onchange = () => {
+            ctx.strategyDraftSiloId = siloSel.value;
+        };
+        const addSiloBtn = document.createElement('button');
+        addSiloBtn.type = 'button';
+        addSiloBtn.disabled = !targetStar;
+        addSiloBtn.textContent = '+ Silo Strike';
+        addSiloBtn.onclick = () => {
+            if (!targetStar || !ctx.strategyDraftSiloId) return;
+            ctx.strategySteps.push({
+                kind: 'launch_superweapon',
+                sourceId: ctx.strategyDraftSiloId,
+                targetStarId: targetStar.id
+            });
+            lastDrawerSig = '';
+            ctx.onRedraw();
+        };
+        siloWrap.append(siloSel, addSiloBtn);
+    }
+
     const stepsList = document.createElement('div');
-    stepsList.style.fontSize = '12px';
-    stepsList.style.color = 'var(--ink-muted)';
-    for (const st of ctx.strategySteps) {
+    stepsList.className = 'strategy-steps';
+    ctx.strategySteps.forEach((st, idx) => {
         const star = view.stars.find(x => x.id === st.targetStarId);
         const line = document.createElement('div');
-        line.textContent = `- ${st.kind === 'launch_superweapon' ? 'LAUNCH' : 'STRIKE'} ${st.sourceId} -> ${star?.coord ?? st.targetStarId}`;
+        line.className = 'strategy-step-row';
+        const txt = document.createElement('span');
+        txt.textContent = `${st.kind === 'launch_superweapon' ? 'LAUNCH' : 'STRIKE'} ${st.sourceId} -> ${star?.coord ?? st.targetStarId}`;
+        const rm = document.createElement('button');
+        rm.type = 'button';
+        rm.textContent = '×';
+        rm.onclick = () => {
+            ctx.strategySteps.splice(idx, 1);
+            lastDrawerSig = '';
+            ctx.onRedraw();
+        };
+        line.append(txt, rm);
         stepsList.append(line);
-    }
+    });
 
     const saveBtn = document.createElement('button');
     saveBtn.type = 'button';
@@ -650,9 +687,14 @@ function renderStrategyBody(body: HTMLElement, view: PlayerViewState, ctx: Panel
         });
         ctx.strategyName = '';
         ctx.strategySteps = [];
+        ctx.strategyDraftShipIds = [];
+        ctx.strategyDraftTargetStarId = '';
+        lastDrawerSig = '';
         ctx.onRedraw();
     };
 
-    builder.append(bHead, nameInput, dhLabel, srcSel, tgtSel, addStepBtn, stepsList, saveBtn);
+    builder.append(bHead, nameInput, dhLabel, pickTargetBtn, pickShipsBtn, addFleetBtn);
+    if (ownSilos.length > 0) builder.append(siloWrap);
+    builder.append(stepsList, saveBtn);
     body.append(builder);
 }

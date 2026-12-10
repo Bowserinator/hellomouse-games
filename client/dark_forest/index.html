@@ -30,81 +30,111 @@
         <div>Connecting...</div>
     </main>
 
-    <main id="lobby" class="lobby" hidden>
-        <div class="lobby__box">
-            <h1 class="lobby__title">THE DARK FOREST</h1>
-
-            <section aria-label="Players">
-                <div class="lobby__section-head">
-                    <h2 id="lobby-players-heading">Players (0/8)</h2>
-                    <button id="add-bot-btn" type="button" hidden>Add AI Bot</button>
-                </div>
-                <ul id="lobby-players" class="player-list"></ul>
-            </section>
-
-            <section id="lobby-settings" class="lobby__settings" aria-label="Match settings">
-                <div class="field">
-                    <label for="setting-coreworld">Coreworld Loss</label>
-                    <select id="setting-coreworld">
-                        <option value="self_destruct">Self-Destruct</option>
-                        <option value="debuff">50% Resource Debuff</option>
-                    </select>
-                </div>
-                <div class="field">
-                    <label for="setting-turn-sec">Turn Phase (sec)</label>
-                    <input id="setting-turn-sec" type="number" min="15" max="120" value="40">
-                </div>
-                <div class="field">
-                    <label for="setting-rt-sec">Real-Time Phase (sec)</label>
-                    <input id="setting-rt-sec" type="number" min="15" max="90" value="25">
-                </div>
-            </section>
-
-            <div class="invite-bar" id="invite-bar">
-                <input id="invite" class="invite-bar__input" type="text" readonly aria-label="Invite link">
-                <button id="copy-link" type="button">Copy Link</button>
+    <div id="lobby" class="lobby-shell" hidden>
+        <nav class="site-navbar" aria-label="Game navigation">
+            <div class="site-navbar__left">
+                <button id="lobby-rules-btn" type="button">Rules</button>
+                <a class="nav-link" href="/" target="_blank" rel="noopener noreferrer">Other Games</a>
             </div>
-
-            <div class="lobby__actions">
-                <button id="start-game-btn" type="button" class="btn-primary lobby__start-btn" disabled>Start Game</button>
-            </div>
-
-            <section class="term-block" aria-label="Lobby chat">
-                <div class="term-block__head">
-                    <span>Lobby Chat <span id="lobby-chat-badge" class="badge" hidden>0</span></span>
-                </div>
-                <div id="lobby-chat-messages" class="chat-messages"></div>
-                <form id="lobby-chat-form" class="chat-form">
-                    <input id="lobby-chat-input" type="text" maxlength="240" placeholder="Message lobby..." autocomplete="off">
-                    <button type="submit">Send</button>
-                </form>
-            </section>
-
-            <div class="lobby__footer-nav">
-                <a href="/experimental.html">Experimental Games</a>
+            <div class="site-navbar__right">
                 <button id="lobby-mute-btn" type="button">Sound: On</button>
             </div>
-        </div>
-    </main>
+        </nav>
+
+        <main class="lobby">
+            <div class="lobby__content">
+                <h1 class="lobby__title">THE DARK FOREST</h1>
+
+                <hr class="term-rule">
+
+                <section aria-label="Players">
+                    <div class="lobby__section-head">
+                        <h2 id="lobby-players-heading">Players (0/8)</h2>
+                        <button id="add-bot-btn" type="button" hidden>Add AI Bot</button>
+                    </div>
+                    <ul id="lobby-players" class="player-list"></ul>
+                </section>
+
+                <hr class="term-rule">
+
+                <section id="lobby-settings" class="lobby__settings" aria-label="Match settings">
+                    <div class="field">
+                        <label for="setting-coreworld">Coreworld Loss</label>
+                        <select id="setting-coreworld">
+                            <option value="self_destruct">Self-Destruct</option>
+                            <option value="debuff">50% Resource Debuff</option>
+                        </select>
+                    </div>
+                    <div class="field">
+                        <label for="setting-turn-sec">Planning Phase (sec)</label>
+                        <input id="setting-turn-sec" type="number" min="15" max="600" value="90">
+                    </div>
+                    <div class="field">
+                        <label for="setting-rt-sec">Real-time Phase (sec)</label>
+                        <input id="setting-rt-sec" type="number" min="15" max="300" value="45">
+                    </div>
+                    <div class="field">
+                        <label for="setting-map-size">Map Size (sectors²)</label>
+                        <input id="setting-map-size" type="number" min="6" max="100" value="18">
+                    </div>
+                    <div class="field">
+                        <label for="setting-speed-mult">Travel Speed (×)</label>
+                        <input id="setting-speed-mult" type="number" min="0.25" max="4" step="0.25" value="1">
+                    </div>
+                    <div class="field">
+                        <label for="setting-sparsity-mult">System Sparsity (×)</label>
+                        <input id="setting-sparsity-mult" type="number" min="0.25" max="4" step="0.25" value="1">
+                    </div>
+                </section>
+
+                <hr class="term-rule">
+
+                <div class="invite-bar" id="invite-bar">
+                    <input id="invite" class="invite-bar__input" type="text" readonly aria-label="Invite link">
+                    <button id="copy-link" type="button">Copy Link</button>
+                </div>
+
+                <div class="lobby__actions">
+                    <button id="start-game-btn" type="button" class="btn-primary lobby__start-btn" disabled>Start Game</button>
+                </div>
+
+                <hr class="term-rule">
+
+                <section class="lobby-chat" aria-label="Lobby chat">
+                    <div class="lobby__section-head">
+                        <h2>Lobby Chat <span id="lobby-chat-badge" class="badge" hidden>0</span></h2>
+                    </div>
+                    <div id="lobby-chat-messages" class="chat-messages"></div>
+                    <form id="lobby-chat-form" class="chat-form">
+                        <input id="lobby-chat-input" type="text" maxlength="240" placeholder="Message lobby..." autocomplete="off">
+                        <button type="submit">Send</button>
+                    </form>
+                </section>
+            </div>
+        </main>
+    </div>
 
     <section id="game-shell" class="game-shell" hidden aria-label="The Dark Forest">
         <header class="top-bar">
-            <div class="top-bar__group">
+            <div class="top-bar__left">
+                <button id="btn-rules" type="button">Rules</button>
+                <a class="nav-link" href="/" target="_blank" rel="noopener noreferrer">Other Games</a>
+            </div>
+            <div class="top-bar__center">
                 <div id="phase-box" class="phase-box">
-                    <span id="phase-label">TURN 1</span>
-                    <span id="phase-timer">40s</span>
+                    <span id="phase-label">Planning Phase · T1</span>
+                    <span id="phase-timer">90s</span>
                 </div>
                 <div class="res-item"><span class="res-item__label">AP</span><span id="res-ap" class="res-item__val">0/0</span></div>
                 <div class="res-item"><span class="res-item__label">MASS</span><span id="res-mass" class="res-item__val">0</span></div>
                 <div class="res-item"><span class="res-item__label">ENERGY</span><span id="res-energy" class="res-item__val">0</span></div>
                 <div class="res-item"><span class="res-item__label">CORE</span><span id="res-core" class="res-item__val">-</span></div>
             </div>
-            <div class="top-bar__btns">
-                <button id="btn-end-turn" type="button" class="btn-primary">Ready [Space]</button>
+            <div class="top-bar__right">
+                <button id="btn-end-turn" type="button" class="btn-primary">End Planning [Space]</button>
                 <button id="btn-tech" type="button">Tech [T]</button>
                 <button id="btn-comms" type="button">Comms [B]<span id="comms-badge" class="badge" hidden>0</span></button>
                 <button id="btn-strategy" type="button">Plans [P]</button>
-                <button id="btn-help" type="button">Keys</button>
                 <button id="btn-mute" type="button">Snd</button>
             </div>
         </header>
@@ -126,12 +156,12 @@
                 <button id="map-mode-cancel" type="button">Cancel [Esc]</button>
             </div>
 
-            <div id="control-groups" class="control-groups" aria-label="Control groups"></div>
+            <div id="tech-window-root"></div>
 
             <aside id="drawer" class="drawer" hidden>
                 <div class="drawer__head">
                     <div id="drawer-tabs" class="drawer__tabs"></div>
-                    <button id="drawer-close" type="button">Close [Esc]</button>
+                    <button id="drawer-close" type="button">Close</button>
                 </div>
                 <div id="drawer-body" class="drawer__body"></div>
             </aside>
@@ -168,5 +198,6 @@
 
     <div id="ctx-menu" class="ctx-menu" hidden></div>
     <div id="modal-root"></div>
+    <div id="picker-modal-root"></div>
 </body>
 </html>

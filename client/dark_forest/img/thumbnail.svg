@@ -1,7 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 140" shape-rendering="crispEdges">
-  <rect width="240" height="140" fill="#050a07"/>
-  <!-- Pixel sector grid -->
-  <g stroke="#143b24" stroke-width="1">
+  <rect width="240" height="140" fill="#0a0a0a"/>
+  <g stroke="#262626" stroke-width="1">
     <line x1="0" y1="35" x2="240" y2="35"/>
     <line x1="0" y1="70" x2="240" y2="70"/>
     <line x1="0" y1="105" x2="240" y2="105"/>
@@ -10,36 +9,30 @@
     <line x1="144" y1="0" x2="144" y2="140"/>
     <line x1="192" y1="0" x2="192" y2="140"/>
   </g>
-  <!-- Sensor sweep ring -->
-  <circle cx="84" cy="72" r="46" fill="none" stroke="#1f8a4c" stroke-width="1" stroke-dasharray="3 3"/>
-  <circle cx="84" cy="72" r="24" fill="none" stroke="#39ff88" stroke-width="1" opacity="0.5"/>
-  <!-- Bearing cone -->
+  <ellipse cx="84" cy="72" rx="34" ry="26" fill="none" stroke="#444444" stroke-width="1"/>
+  <ellipse cx="84" cy="72" rx="22" ry="17" fill="none" stroke="#333333" stroke-width="1"/>
   <polygon points="84,72 198,32 212,62" fill="#ffb020" opacity="0.14"/>
   <line x1="84" y1="72" x2="196" y2="46" stroke="#ffb020" stroke-width="1" stroke-dasharray="4 2"/>
-  <!-- Pixel Planet Coreworld -->
-  <rect x="74" y="62" width="20" height="20" fill="#185233"/>
-  <rect x="76" y="60" width="16" height="24" fill="#1f6b41"/>
-  <rect x="72" y="64" width="24" height="16" fill="#1f6b41"/>
-  <rect x="76" y="64" width="8" height="6" fill="#39ff88"/>
-  <rect x="84" y="70" width="8" height="6" fill="#2ee8ff"/>
-  <rect x="78" y="74" width="6" height="4" fill="#39ff88"/>
-  <rect x="74" y="62" width="4" height="4" fill="#8fffbc"/>
-  <!-- Distant red target star -->
+  <!-- Glowing pixel star -->
+  <rect x="82" y="56" width="4" height="32" fill="#c96b16"/>
+  <rect x="68" y="70" width="32" height="4" fill="#c96b16"/>
+  <rect x="76" y="64" width="16" height="16" fill="#ffba38"/>
+  <rect x="78" y="66" width="12" height="12" fill="#fff3a8"/>
+  <rect x="81" y="69" width="6" height="6" fill="#ffffff"/>
+  <!-- Orbiting pixel planets -->
+  <rect x="103" y="66" width="8" height="8" fill="#348a62"/>
+  <rect x="105" y="68" width="4" height="4" fill="#64c485"/>
+  <rect x="52" y="84" width="6" height="6" fill="#72a3bf"/>
+  <rect x="54" y="85" width="2" height="2" fill="#f2fbff"/>
+  <!-- Distant target star -->
   <rect x="192" y="42" width="8" height="8" fill="#ff4d5e"/>
   <rect x="194" y="40" width="4" height="12" fill="#ff4d5e"/>
   <rect x="190" y="44" width="12" height="4" fill="#ff4d5e"/>
   <rect x="194" y="44" width="4" height="4" fill="#ffd4d8"/>
-  <!-- Pixel starfield -->
-  <rect x="20" y="18" width="2" height="2" fill="#39ff88"/>
-  <rect x="40" y="94" width="2" height="2" fill="#dce6f2"/>
-  <rect x="128" y="24" width="2" height="2" fill="#2ee8ff"/>
-  <rect x="156" y="114" width="2" height="2" fill="#dce6f2"/>
-  <rect x="218" y="96" width="2" height="2" fill="#ffb020"/>
   <!-- Pixel ships -->
-  <polygon points="116,66 124,70 116,74 118,70" fill="#39ff88"/>
-  <polygon points="124,78 132,82 124,86 126,82" fill="#39ff88"/>
-  <!-- Sector labels -->
-  <text x="6" y="14" font-family="monospace" font-size="9" fill="#39ff88" opacity="0.7">A1</text>
-  <text x="198" y="14" font-family="monospace" font-size="9" fill="#39ff88" opacity="0.7">E1</text>
+  <polygon points="122,66 130,70 122,74 124,70" fill="#39ff88"/>
+  <polygon points="130,78 138,82 130,86 132,82" fill="#39ff88"/>
+  <text x="6" y="14" font-family="monospace" font-size="9" fill="#9a9a9a">A1</text>
+  <text x="198" y="14" font-family="monospace" font-size="9" fill="#9a9a9a">E1</text>
   <text x="8" y="132" font-family="monospace" font-size="9" fill="#39ff88">SIGNAL LOCKED // C2-1</text>
 </svg>

@@ -1,13 +1,18 @@
-/** Lobby rendering and user interaction handlers for The Dark Forest. */
+/** Lobby rendering, custom color picker, bot species editing, and settings sync for The Dark Forest. */
 
 import { copyInviteLink } from '../../shared/ts/copy-invite-link.js';
 import { CONFIG, getPlayerColor, PLAYER_COLORS, RACIAL_TRAITS, type RacialTraitId } from './config.js';
 import type { GameAction, PlayerViewState } from './types.js';
 
+export const USERNAME_STORAGE_KEY = 'dark_forest_username';
+
 export interface LobbyCallbacks {
     sendAction: (action: GameAction) => void;
     sendRaw: (msg: Record<string, unknown>) => void;
 }
+
+let lastPlayersSig = '';
+let openColorDropdownId: string | null = null;
 
 export function applyThemeColor(colorId: number): void {
     const c = getPlayerColor(colorId);
@@ -16,6 +21,86 @@ export function applyThemeColor(colorId: number): void {
     root.setProperty('--accent-dim', c.dim);
     root.setProperty('--accent-bg', c.bg);
     root.setProperty('--accent-border', c.border);
+}
+
+export function resetLobbyCache(): void {
+    lastPlayersSig = '';
+    openColorDropdownId = null;
+}
+
+function createColorPicker(
+    playerId: string,
+    playerName: string,
+    currentColorId: number,
+    usedColors: Set<number>,
+    disabled: boolean,
+    onPick: (colorId: number) => void
+): HTMLElement {
+    const cur = getPlayerColor(currentColorId);
+    const wrap = document.createElement('div');
+    wrap.className = 'color-select';
+    wrap.dataset.playerId = playerId;
+
+    const trigger = document.createElement('button');
+    trigger.type = 'button';
+    trigger.className = 'color-select__trigger';
+    trigger.disabled = disabled;
+    trigger.setAttribute('aria-label', `${playerName} color`);
+    trigger.setAttribute('aria-haspopup', 'listbox');
+
+    const left = document.createElement('span');
+    left.className = 'color-select__trigger-left';
+    const swatch = document.createElement('span');
+    swatch.className = 'color-swatch';
+    swatch.style.backgroundColor = cur.hex;
+    const label = document.createElement('span');
+    label.textContent = cur.name;
+    left.append(swatch, label);
+
+    const caret = document.createElement('span');
+    caret.textContent = disabled ? '' : '▾';
+    trigger.append(left, caret);
+
+    const menu = document.createElement('div');
+    menu.className = 'color-select__menu';
+    menu.setAttribute('role', 'listbox');
+    menu.hidden = openColorDropdownId !== playerId;
+
+    for (const c of PLAYER_COLORS) {
+        const opt = document.createElement('button');
+        opt.type = 'button';
+        opt.className = `color-select__option${c.id === currentColorId ? ' color-select__option--active' : ''}`;
+        opt.disabled = usedColors.has(c.id) && c.id !== currentColorId;
+
+        const sw = document.createElement('span');
+        sw.className = 'color-swatch';
+        sw.style.backgroundColor = c.hex;
+
+        const txt = document.createElement('span');
+        txt.textContent = c.name;
+        opt.append(sw, txt);
+
+        opt.onclick = ev => {
+            ev.stopPropagation();
+            openColorDropdownId = null;
+            menu.hidden = true;
+            onPick(c.id);
+        };
+        menu.append(opt);
+    }
+
+    trigger.onclick = ev => {
+        ev.stopPropagation();
+        const willOpen = menu.hidden;
+        document.querySelectorAll<HTMLElement>('.color-select__menu').forEach(m => {
+            m.hidden = true;
+        });
+        openColorDropdownId = willOpen ? playerId : null;
+        menu.hidden = !willOpen;
+    };
+
+    wrap.append(trigger, menu);
+    return wrap;
 }
 
 export function renderLobby(view: PlayerViewState, cb: LobbyCallbacks): void {
@@ -33,8 +118,11 @@ export function renderLobby(view: PlayerViewState, cb: LobbyCallbacks): void {
 
     const list = document.getElementById('lobby-players')!;
     const activeEl = document.activeElement;
-    const keepNameFocus = activeEl instanceof HTMLInputElement && activeEl.dataset.role === 'self-name';
-    if (!keepNameFocus) {
+    const isEditingInsideList = Boolean(activeEl && list.contains(activeEl) && (activeEl.tagName === 'INPUT' || activeEl.tagName === 'SELECT'));
+    const playersSig = `${view.myPlayerId}|${isHost}|` + view.players.map(p => `${p.id}:${p.name}:${p.colorId}:${p.traitId}:${p.ready}:${p.isHost}:${p.isBot}`).join(';');
+
+    if (!isEditingInsideList && !openColorDropdownId && playersSig !== lastPlayersSig) {
+        lastPlayersSig = playersSig;
         list.replaceChildren();
         const usedColors = new Set(view.players.map(p => p.colorId));
 
@@ -43,27 +131,11 @@ export function renderLobby(view: PlayerViewState, cb: LobbyCallbacks): void {
             const li = document.createElement('li');
             li.className = 'player-row';
 
-            // Color dropdown
-            const colorSelect = document.createElement('select');
-            colorSelect.setAttribute('aria-label', `${p.name} color`);
-            colorSelect.disabled = !isSelf;
-            colorSelect.style.color = getPlayerColor(p.colorId).hex;
-            for (const c of PLAYER_COLORS) {
-                const opt = document.createElement('option');
-                opt.value = String(c.id);
-                opt.textContent = c.name;
-                opt.style.color = c.hex;
-                opt.disabled = usedColors.has(c.id) && c.id !== p.colorId;
-                colorSelect.append(opt);
-            }
-            colorSelect.value = String(p.colorId);
-            colorSelect.onchange = () => {
-                const cid = Number(colorSelect.value);
+            const colorPicker = createColorPicker(p.id, p.name, p.colorId, usedColors, !isSelf, cid => {
                 applyThemeColor(cid);
                 cb.sendAction({ type: 'set_color', playerId: view.myPlayerId, colorId: cid });
-            };
+            });
 
-            // Name + (you) + [Host]
             const nameWrap = document.createElement('div');
             nameWrap.className = 'player-row__name';
             if (isSelf) {
@@ -73,13 +145,19 @@ export function renderLobby(view: PlayerViewState, cb: LobbyCallbacks): void {
                 input.value = p.name;
                 input.dataset.role = 'self-name';
                 input.setAttribute('aria-label', 'Your username');
-                input.onchange = () => {
+                const commitName = (): void => {
                     const clean = input.value.trim().replace(/[^A-Za-z0-9_]/g, '').slice(0, 16);
                     if (clean) {
-                        localStorage.setItem('dark_forest_username', clean);
-                        cb.sendRaw({ type: 'USERNAME', username: clean });
+                        localStorage.setItem(USERNAME_STORAGE_KEY, clean);
+                        if (clean !== p.name) cb.sendRaw({ type: 'USERNAME', username: clean });
                     }
                 };
+                input.oninput = () => {
+                    const clean = input.value.trim().replace(/[^A-Za-z0-9_]/g, '').slice(0, 16);
+                    if (clean) localStorage.setItem(USERNAME_STORAGE_KEY, clean);
+                };
+                input.onchange = commitName;
+                input.onblur = commitName;
                 nameWrap.append(input);
                 const youTag = document.createElement('span');
                 youTag.className = 'player-row__tag';
@@ -103,11 +181,12 @@ export function renderLobby(view: PlayerViewState, cb: LobbyCallbacks): void {
                 nameWrap.append(botTag);
             }
 
-            // Racial trait picker
+            // Species / racial trait picker (editable for self AND for AI bots if host)
             const traitSelect = document.createElement('select');
             traitSelect.className = 'player-row__trait';
-            traitSelect.setAttribute('aria-label', `${p.name} trait`);
-            traitSelect.disabled = !isSelf;
+            traitSelect.setAttribute('aria-label', `${p.name} species`);
+            const canEditTrait = isSelf || (p.isBot && isHost);
+            traitSelect.disabled = !canEditTrait;
             for (const tr of RACIAL_TRAITS) {
                 const opt = document.createElement('option');
                 opt.value = tr.id;
@@ -117,10 +196,14 @@ export function renderLobby(view: PlayerViewState, cb: LobbyCallbacks): void {
             }
             traitSelect.value = p.traitId;
             traitSelect.onchange = () => {
-                cb.sendAction({ type: 'set_trait', playerId: view.myPlayerId, traitId: traitSelect.value as RacialTraitId });
+                cb.sendAction({
+                    type: 'set_trait',
+                    playerId: view.myPlayerId,
+                    traitId: traitSelect.value as RacialTraitId,
+                    targetPlayerId: p.isBot ? p.id : undefined
+                });
             };
 
-            // Ready check button or remove bot button
             const readyWrap = document.createElement('div');
             readyWrap.className = 'player-row__ready';
             if (p.isBot && isHost) {
@@ -140,28 +223,38 @@ export function renderLobby(view: PlayerViewState, cb: LobbyCallbacks): void {
                 readyWrap.append(readyBtn);
             }
 
-            li.append(colorSelect, nameWrap, traitSelect, readyWrap);
+            li.append(colorPicker, nameWrap, traitSelect, readyWrap);
             list.append(li);
         }
     }
 
-    // Settings
+    // Match settings
     const coreSel = document.getElementById('setting-coreworld') as HTMLSelectElement;
     const turnInput = document.getElementById('setting-turn-sec') as HTMLInputElement;
     const rtInput = document.getElementById('setting-rt-sec') as HTMLInputElement;
-    coreSel.value = view.settings.coreworldMode;
+    const mapSizeInput = document.getElementById('setting-map-size') as HTMLInputElement;
+    const speedInput = document.getElementById('setting-speed-mult') as HTMLInputElement;
+    const sparsityInput = document.getElementById('setting-sparsity-mult') as HTMLInputElement;
+
+    if (document.activeElement !== coreSel) coreSel.value = view.settings.coreworldMode;
     coreSel.disabled = !isHost;
     if (document.activeElement !== turnInput) turnInput.value = String(view.settings.turnDurationSec);
     turnInput.disabled = !isHost;
     if (document.activeElement !== rtInput) rtInput.value = String(view.settings.realtimeDurationSec);
     rtInput.disabled = !isHost;
+    if (document.activeElement !== mapSizeInput) mapSizeInput.value = String(view.settings.mapSize ?? CONFIG.GALAXY.DEFAULT_MAP_SIZE);
+    mapSizeInput.disabled = !isHost;
+    if (document.activeElement !== speedInput) speedInput.value = String(view.settings.travelSpeedMult ?? 1);
+    speedInput.disabled = !isHost;
+    if (document.activeElement !== sparsityInput) sparsityInput.value = String(view.settings.sparsityMult ?? 1);
+    sparsityInput.disabled = !isHost;
 
     // Invite link
     const inviteInput = document.getElementById('invite') as HTMLInputElement;
     const inviteUrl = `${window.location.origin}${window.location.pathname}?${view.uuid}`;
     if (inviteInput.value !== inviteUrl) inviteInput.value = inviteUrl;
 
-    // Start button (host only, everyone ready, >= MIN_PLAYERS_TO_START)
+    // Start button
     const startBtn = document.getElementById('start-game-btn') as HTMLButtonElement;
     const everyoneReady = view.players.every(p => p.isHost || p.isBot || p.ready);
     startBtn.disabled = !isHost || !everyoneReady || view.players.length < CONFIG.MIN_PLAYERS_TO_START;
@@ -177,6 +270,15 @@ export function bindLobbyControls(cb: LobbyCallbacks, getMyId: () => string): vo
     inviteInput.onclick = doCopy;
     copyBtn.onclick = doCopy;
 
+    // Close open color picker dropdown on outside click
+    document.addEventListener('click', () => {
+        if (!openColorDropdownId) return;
+        openColorDropdownId = null;
+        document.querySelectorAll<HTMLElement>('.color-select__menu').forEach(m => {
+            m.hidden = true;
+        });
+    });
+
     const addBotBtn = document.getElementById('add-bot-btn')!;
     addBotBtn.onclick = () => cb.sendAction({ type: 'add_bot', playerId: getMyId() });
 
@@ -186,6 +288,9 @@ export function bindLobbyControls(cb: LobbyCallbacks, getMyId: () => string): vo
     const coreSel = document.getElementById('setting-coreworld') as HTMLSelectElement;
     const turnInput = document.getElementById('setting-turn-sec') as HTMLInputElement;
     const rtInput = document.getElementById('setting-rt-sec') as HTMLInputElement;
+    const mapSizeInput = document.getElementById('setting-map-size') as HTMLInputElement;
+    const speedInput = document.getElementById('setting-speed-mult') as HTMLInputElement;
+    const sparsityInput = document.getElementById('setting-sparsity-mult') as HTMLInputElement;
 
     const pushSettings = (): void => {
         cb.sendAction({
@@ -194,11 +299,17 @@ export function bindLobbyControls(cb: LobbyCallbacks, getMyId: () => string): vo
             settings: {
                 coreworldMode: coreSel.value as 'self_destruct' | 'debuff',
                 turnDurationSec: Number(turnInput.value) || CONFIG.TIMING.DEFAULT_TURN_SEC,
-                realtimeDurationSec: Number(rtInput.value) || CONFIG.TIMING.DEFAULT_REALTIME_SEC
+                realtimeDurationSec: Number(rtInput.value) || CONFIG.TIMING.DEFAULT_REALTIME_SEC,
+                mapSize: Number(mapSizeInput.value) || CONFIG.GALAXY.DEFAULT_MAP_SIZE,
+                travelSpeedMult: Number(speedInput.value) || 1,
+                sparsityMult: Number(sparsityInput.value) || 1
             }
         });
     };
     coreSel.onchange = pushSettings;
     turnInput.onchange = pushSettings;
     rtInput.onchange = pushSettings;
+    mapSizeInput.onchange = pushSettings;
+    speedInput.onchange = pushSettings;
+    sparsityInput.onchange = pushSettings;
 }

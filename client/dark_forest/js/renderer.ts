@@ -1,8 +1,8 @@
-/** Optimized 2.5D galaxy canvas renderer with strategic zoom, pixel-art LODs, and minimap. */
+/** Optimized 2.5D galaxy canvas renderer with stars, orbiting planets, viewport culling, and cached minimap. */
 
-import { BUILDING_MAP, CONFIG, getPlayerColor, getWorldHeight, getWorldWidth, SHIP_MAP } from './config.js';
-import { getPlanetSprite, getShipSprite } from './sprites.js';
-import type { PlayerViewState, VisibleBuilding, VisibleShip, VisibleStar } from './types.js';
+import { BUILDING_MAP, CONFIG, getWorldHeight, getWorldWidth, sectorColToLabel, SHIP_MAP } from './config.js';
+import { getMiniPlanetSprite, getShipSprite, getStarSprite } from './sprites.js';
+import type { PlanetType, PlayerViewState, VisibleBuilding, VisibleShip, VisibleStar } from './types.js';
 
 export interface CameraState {
     x: number;
@@ -25,8 +25,8 @@ export interface RenderOverlayState {
     accentDim: string;
 }
 
-const SECTOR_LETTERS = ['A', 'B', 'C', 'D', 'E', 'F'];
 const DEPTH_SCALE_Y = 0.42;
+const SECONDARY_PLANETS: ReadonlyArray<PlanetType> = ['terran', 'ice', 'gas_giant', 'volcanic', 'exotic_ore'];
 
 export function screenToWorld(sx: number, sy: number, canvas: HTMLCanvasElement, cam: CameraState): { x: number; y: number } {
     const rect = canvas.getBoundingClientRect();
@@ -45,26 +45,29 @@ export function worldToScreen(wx: number, wy: number, width: number, height: num
     };
 }
 
-export class GalaxyRenderer {
-    private starfield: Array<{ x: number; y: number; s: number; a: number }> = [];
+export function getBuildingVisualPos(
+    b: VisibleBuilding,
+    star: VisibleStar | undefined,
+    nowMs: number
+): { x: number; y: number } {
+    if (!star) return { x: b.x, y: b.y };
+    const dx = b.x - star.x;
+    const dy = b.y - star.y;
+    const r = Math.max(24, Math.hypot(dx, dy));
+    const baseAngle = Math.atan2(dy, dx);
+    const orbitSpeed = 0.00018 + ((star.seed % 5) * 0.00003);
+    const angle = baseAngle + nowMs * orbitSpeed;
+    const elevOffset = -star.z * DEPTH_SCALE_Y;
+    return {
+        x: star.x + Math.cos(angle) * r,
+        y: star.y + elevOffset + Math.sin(angle) * r * 0.82
+    };
+}
 
-    constructor() {
-        const w = getWorldWidth();
-        const h = getWorldHeight();
-        let seed = 918273;
-        const rand = (): number => {
-            seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
-            return seed / 4294967296;
-        };
-        for (let i = 0; i < 420; i++) {
-            this.starfield.push({
-                x: rand() * w,
-                y: rand() * h,
-                s: rand() > 0.82 ? 2 : 1,
-                a: 0.14 + rand() * 0.34
-            });
-        }
-    }
+export class GalaxyRenderer {
+    private minimapCache: HTMLCanvasElement | null = null;
+    private minimapCacheKey = '';
+    private minimapLastBuildMs = 0;
 
     render(canvas: HTMLCanvasElement, view: PlayerViewState, cam: CameraState, overlay: RenderOverlayState, nowMs: number): void {
         const rect = canvas.getBoundingClientRect();
@@ -81,16 +84,18 @@ export class GalaxyRenderer {
         ctx.scale(dpr, dpr);
         ctx.imageSmoothingEnabled = false;
 
-        // Deep terminal space backdrop
-        ctx.fillStyle = '#040709';
+        // Neutral dark-gray void backdrop
+        ctx.fillStyle = '#0a0a0a';
         ctx.fillRect(0, 0, w, h);
 
-        const worldW = getWorldWidth();
-        const worldH = getWorldHeight();
-        const viewLeft = cam.x - (w / 2) / cam.zoom - 260;
-        const viewRight = cam.x + (w / 2) / cam.zoom + 260;
-        const viewTop = cam.y - (h / 2) / cam.zoom - 260;
-        const viewBottom = cam.y + (h / 2) / cam.zoom + 260;
+        const mapSize = view.settings.mapSize || CONFIG.GALAXY.DEFAULT_MAP_SIZE;
+        const worldW = getWorldWidth(mapSize);
+        const worldH = getWorldHeight(mapSize);
+        const margin = Math.max(260, 220 / Math.max(0.06, cam.zoom));
+        const viewLeft = cam.x - (w / 2) / cam.zoom - margin;
+        const viewRight = cam.x + (w / 2) / cam.zoom + margin;
+        const viewTop = cam.y - (h / 2) / cam.zoom - margin;
+        const viewBottom = cam.y + (h / 2) / cam.zoom + margin;
 
         const isStrategic = cam.zoom < CONFIG.CAMERA.STRATEGIC_ZOOM_THRESHOLD;
         const isMicro = cam.zoom >= CONFIG.CAMERA.MICRO_ZOOM_THRESHOLD;
@@ -100,35 +105,27 @@ export class GalaxyRenderer {
         ctx.scale(cam.zoom, cam.zoom);
         ctx.translate(-cam.x, -cam.y);
 
-        // Background starfield
-        ctx.fillStyle = '#d4e6f5';
-        for (const sf of this.starfield) {
-            if (sf.x < viewLeft || sf.x > viewRight || sf.y < viewTop || sf.y > viewBottom) continue;
-            ctx.globalAlpha = sf.a;
-            ctx.fillRect(Math.round(sf.x), Math.round(sf.y), sf.s, sf.s);
-        }
-        ctx.globalAlpha = 1;
+        // Procedural tiled background starfield (fast for any map size up to 100x100)
+        this.drawBackgroundStarfield(ctx, mapSize, viewLeft, viewRight, viewTop, viewBottom, cam.zoom);
 
-        // Pixelated galactic sector grid tinted with player's accent
-        this.drawSectorGrid(ctx, worldW, worldH, overlay.accentHex, overlay.accentDim, cam.zoom);
+        // Viewport-culled sector grid
+        this.drawSectorGrid(ctx, mapSize, worldW, worldH, viewLeft, viewRight, viewTop, viewBottom, overlay.accentHex, overlay.accentDim, cam.zoom);
 
-        // Cosmic topography: nebulae, dust clouds, pulsar radiation zones
+        // Cosmic topography
         for (const t of view.terrain) {
             if (t.x + t.radius < viewLeft || t.x - t.radius > viewRight || t.y + t.radius < viewTop || t.y - t.radius > viewBottom) continue;
             this.drawTerrain(ctx, t.kind, t.x, t.y, t.radius, t.seed, nowMs);
         }
 
-        // Sensor & telescope rings
         if (overlay.showSensors) {
             this.drawSensorRanges(ctx, view, overlay.accentHex);
         }
 
-        // Broadcast bearing cones & triangulation markers
         if (overlay.showBearings) {
             this.drawBroadcastBearings(ctx, view);
         }
 
-        // Broadcast propagating waves
+        // Propagating broadcast waves
         for (const wave of view.waves) {
             ctx.save();
             ctx.strokeStyle = wave.color;
@@ -150,6 +147,11 @@ export class GalaxyRenderer {
 
         // Wormholes
         for (const wh of view.wormholes) {
+            const minX = Math.min(wh.ax, wh.bx);
+            const maxX = Math.max(wh.ax, wh.bx);
+            const minY = Math.min(wh.ay, wh.by);
+            const maxY = Math.max(wh.ay, wh.by);
+            if (maxX < viewLeft || minX > viewRight || maxY < viewTop || minY > viewBottom) continue;
             ctx.save();
             ctx.strokeStyle = wh.collapsed ? '#553038' : wh.sabotagedBy === view.myPlayerId ? '#ff4d5e' : '#7a5cff';
             ctx.lineWidth = Math.max(1, 1.5 / cam.zoom);
@@ -164,8 +166,9 @@ export class GalaxyRenderer {
             ctx.restore();
         }
 
-        // Stars (sorted back-to-front for 2.5D elevation stems)
+        const starById = new Map<string, VisibleStar>();
         for (const star of view.stars) {
+            starById.set(star.id, star);
             if (star.x < viewLeft || star.x > viewRight || star.y < viewTop || star.y > viewBottom) continue;
             this.drawStar(ctx, star, isStrategic, isMicro, overlay, nowMs, cam.zoom);
         }
@@ -176,20 +179,35 @@ export class GalaxyRenderer {
             ctx.fillStyle = '#ffb020';
             ctx.fillRect(Math.round(wreck.x - 4), Math.round(wreck.y - 4), 3, 3);
             ctx.fillRect(Math.round(wreck.x + 2), Math.round(wreck.y), 3, 2);
-            ctx.fillStyle = '#9aa8b8';
+            ctx.fillStyle = '#999999';
             ctx.fillRect(Math.round(wreck.x - 1), Math.round(wreck.y + 2), 2, 2);
         }
 
-        // Orbital buildings
+        // Orbital buildings orbiting their parent stars
         for (const b of view.buildings) {
-            if (b.x < viewLeft || b.x > viewRight || b.y < viewTop || b.y > viewBottom) continue;
-            this.drawBuilding(ctx, b, isStrategic, overlay.selectedBuildingId === b.id, cam.zoom);
+            const parentStar = starById.get(b.starId);
+            const pos = isStrategic ? { x: b.x, y: b.y } : getBuildingVisualPos(b, parentStar, nowMs);
+            if (pos.x < viewLeft || pos.x > viewRight || pos.y < viewTop || pos.y > viewBottom) continue;
+            if (!isStrategic && parentStar) {
+                const elevY = parentStar.y - parentStar.z * DEPTH_SCALE_Y;
+                const r = Math.max(24, Math.hypot(b.x - parentStar.x, b.y - parentStar.y));
+                ctx.save();
+                ctx.strokeStyle = b.visibleColor;
+                ctx.globalAlpha = 0.14;
+                ctx.lineWidth = 1;
+                ctx.beginPath();
+                ctx.ellipse(parentStar.x, elevY, r, r * 0.82, 0, 0, Math.PI * 2);
+                ctx.stroke();
+                ctx.restore();
+            }
+            this.drawBuilding(ctx, b, pos.x, pos.y, isStrategic, overlay.selectedBuildingId === b.id, cam.zoom);
         }
 
-        // Ships & waypoint lines
+        // Ships & queued waypoint paths
         for (const ship of view.ships) {
-            if (ship.x < viewLeft || ship.x > viewRight || ship.y < viewTop || ship.y > viewBottom) continue;
-            this.drawShip(ctx, ship, isStrategic, isMicro, overlay.selectedShipIds.has(ship.id), cam.zoom);
+            const selected = overlay.selectedShipIds.has(ship.id);
+            if (!selected && (ship.x < viewLeft || ship.x > viewRight || ship.y < viewTop || ship.y > viewBottom)) continue;
+            this.drawShip(ctx, ship, isStrategic, isMicro, selected, cam.zoom);
         }
 
         // Superweapon projectiles
@@ -239,7 +257,7 @@ export class GalaxyRenderer {
 
         // Placement preview ghost
         if (overlay.placementMode && overlay.mouseWorld) {
-            const star = view.stars.find(s => s.id === overlay.placementMode!.starId);
+            const star = starById.get(overlay.placementMode.starId);
             if (star) {
                 ctx.save();
                 ctx.strokeStyle = overlay.accentHex;
@@ -289,7 +307,7 @@ export class GalaxyRenderer {
             const bw = Math.abs(overlay.dragBox.x2 - overlay.dragBox.x1);
             const bh = Math.abs(overlay.dragBox.y2 - overlay.dragBox.y1);
             ctx.fillStyle = overlay.accentHex;
-            ctx.globalAlpha = 0.12;
+            ctx.globalAlpha = 0.14;
             ctx.fillRect(bx, by, bw, bh);
             ctx.globalAlpha = 1;
             ctx.strokeStyle = overlay.accentHex;
@@ -300,52 +318,113 @@ export class GalaxyRenderer {
         ctx.restore();
     }
 
-    private drawSectorGrid(ctx: CanvasRenderingContext2D, worldW: number, worldH: number, accent: string, dim: string, zoom: number): void {
+    private drawBackgroundStarfield(
+        ctx: CanvasRenderingContext2D,
+        mapSize: number,
+        viewLeft: number,
+        viewRight: number,
+        viewTop: number,
+        viewBottom: number,
+        zoom: number
+    ): void {
+        if (zoom < 0.14) return;
         const size = CONFIG.GALAXY.SECTOR_SIZE;
-        const subStep = size / 4;
+        const minC = Math.max(0, Math.floor(viewLeft / size));
+        const maxC = Math.min(mapSize - 1, Math.ceil(viewRight / size));
+        const minR = Math.max(0, Math.floor(viewTop / size));
+        const maxR = Math.min(mapSize - 1, Math.ceil(viewBottom / size));
+        if ((maxC - minC + 1) * (maxR - minR + 1) > 160) return;
 
-        // Sub-grid pixel ticks
-        if (zoom >= 0.45) {
+        ctx.fillStyle = '#cfcfcf';
+        for (let r = minR; r <= maxR; r++) {
+            for (let c = minC; c <= maxC; c++) {
+                let s = (Math.imul(c + 1, 73856093) ^ Math.imul(r + 1, 19349663)) >>> 0;
+                for (let i = 0; i < 6; i++) {
+                    s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
+                    const fx = (s & 0xffff) / 65535;
+                    const fy = ((s >>> 16) & 0xffff) / 65535;
+                    ctx.globalAlpha = 0.12 + (i % 3) * 0.08;
+                    ctx.fillRect(Math.round(c * size + fx * size), Math.round(r * size + fy * size), i === 0 ? 2 : 1, i === 0 ? 2 : 1);
+                }
+            }
+        }
+        ctx.globalAlpha = 1;
+    }
+
+    private drawSectorGrid(
+        ctx: CanvasRenderingContext2D,
+        mapSize: number,
+        worldW: number,
+        worldH: number,
+        viewLeft: number,
+        viewRight: number,
+        viewTop: number,
+        viewBottom: number,
+        accent: string,
+        dim: string,
+        zoom: number
+    ): void {
+        const size = CONFIG.GALAXY.SECTOR_SIZE;
+        const minC = Math.max(0, Math.floor(viewLeft / size));
+        const maxC = Math.min(mapSize, Math.ceil(viewRight / size));
+        const minR = Math.max(0, Math.floor(viewTop / size));
+        const maxR = Math.min(mapSize, Math.ceil(viewBottom / size));
+
+        // Sub-grid ticks only when zoomed in
+        if (zoom >= 0.48) {
+            const subStep = size / 4;
+            const sx0 = Math.max(0, Math.floor(viewLeft / subStep) * subStep);
+            const sx1 = Math.min(worldW, Math.ceil(viewRight / subStep) * subStep);
+            const sy0 = Math.max(0, Math.floor(viewTop / subStep) * subStep);
+            const sy1 = Math.min(worldH, Math.ceil(viewBottom / subStep) * subStep);
             ctx.strokeStyle = dim;
-            ctx.globalAlpha = 0.16;
+            ctx.globalAlpha = 0.14;
             ctx.lineWidth = 1 / zoom;
             ctx.beginPath();
-            for (let x = 0; x <= worldW; x += subStep) {
-                ctx.moveTo(x, 0);
-                ctx.lineTo(x, worldH);
+            for (let x = sx0; x <= sx1; x += subStep) {
+                ctx.moveTo(x, sy0);
+                ctx.lineTo(x, sy1);
             }
-            for (let y = 0; y <= worldH; y += subStep) {
-                ctx.moveTo(0, y);
-                ctx.lineTo(worldW, y);
+            for (let y = sy0; y <= sy1; y += subStep) {
+                ctx.moveTo(sx0, y);
+                ctx.lineTo(sx1, y);
             }
             ctx.stroke();
         }
 
-        // Primary sector boundaries
+        // Primary sector boundaries (step > 1 when zoomed far out on huge maps)
+        const stride = zoom < 0.12 ? 5 : zoom < 0.22 ? 2 : 1;
         ctx.strokeStyle = accent;
-        ctx.globalAlpha = 0.34;
-        ctx.lineWidth = Math.max(1, 1.5 / zoom);
+        ctx.globalAlpha = 0.3;
+        ctx.lineWidth = Math.max(1, 1.4 / zoom);
         ctx.beginPath();
-        for (let c = 0; c <= CONFIG.GALAXY.SECTOR_COLS; c++) {
+        const startC = minC - (minC % stride);
+        const startR = minR - (minR % stride);
+        for (let c = startC; c <= maxC; c += stride) {
             const x = c * size;
-            ctx.moveTo(x, 0);
-            ctx.lineTo(x, worldH);
+            ctx.moveTo(x, Math.max(0, minR * size));
+            ctx.lineTo(x, Math.min(worldH, maxR * size));
         }
-        for (let r = 0; r <= CONFIG.GALAXY.SECTOR_ROWS; r++) {
+        for (let r = startR; r <= maxR; r += stride) {
             const y = r * size;
-            ctx.moveTo(0, y);
-            ctx.lineTo(worldW, y);
+            ctx.moveTo(Math.max(0, minC * size), y);
+            ctx.lineTo(Math.min(worldW, maxC * size), y);
         }
+        // Outer galaxy frame
+        ctx.rect(0, 0, worldW, worldH);
         ctx.stroke();
 
-        // Sector labels (A1 .. F4)
-        ctx.fillStyle = accent;
-        ctx.globalAlpha = zoom < 0.48 ? 0.65 : 0.38;
-        const fontPx = Math.max(12, Math.round(14 / Math.min(1, zoom)));
-        ctx.font = `700 ${fontPx}px "IBM Plex Mono", monospace`;
-        for (let r = 0; r < CONFIG.GALAXY.SECTOR_ROWS; r++) {
-            for (let c = 0; c < CONFIG.GALAXY.SECTOR_COLS; c++) {
-                ctx.fillText(`${SECTOR_LETTERS[c]}${r + 1}`, c * size + 10, r * size + fontPx + 6);
+        // Sector labels
+        if (zoom >= 0.18) {
+            ctx.fillStyle = accent;
+            ctx.globalAlpha = zoom < 0.45 ? 0.58 : 0.36;
+            const fontPx = Math.max(11, Math.round(13 / Math.min(1, zoom)));
+            ctx.font = `700 ${fontPx}px "IBM Plex Mono", monospace`;
+            const labelStride = zoom < 0.28 ? 2 : 1;
+            for (let r = minR; r < Math.min(mapSize, maxR); r += labelStride) {
+                for (let c = minC; c < Math.min(mapSize, maxC); c += labelStride) {
+                    ctx.fillText(`${sectorColToLabel(c)}${r + 1}`, c * size + 10, r * size + fontPx + 6);
+                }
             }
         }
         ctx.globalAlpha = 1;
@@ -354,17 +433,16 @@ export class GalaxyRenderer {
     private drawTerrain(ctx: CanvasRenderingContext2D, kind: string, x: number, y: number, radius: number, seed: number, nowMs: number): void {
         ctx.save();
         if (kind === 'nebula') {
-            ctx.fillStyle = 'rgba(30, 128, 120, 0.08)';
+            ctx.fillStyle = 'rgba(60, 145, 138, 0.08)';
             ctx.beginPath();
             ctx.arc(x, y, radius, 0, Math.PI * 2);
             ctx.fill();
-            ctx.strokeStyle = 'rgba(46, 232, 255, 0.25)';
+            ctx.strokeStyle = 'rgba(72, 210, 200, 0.24)';
             ctx.setLineDash([6, 6]);
             ctx.stroke();
             ctx.setLineDash([]);
-            // Pixel stipple cloud
-            ctx.fillStyle = 'rgba(46, 232, 255, 0.22)';
-            for (let i = 0; i < 36; i++) {
+            ctx.fillStyle = 'rgba(72, 210, 200, 0.2)';
+            for (let i = 0; i < 28; i++) {
                 const a = ((seed + i * 73) % 360) * (Math.PI / 180);
                 const d = (((seed * 13 + i * 29) % 100) / 100) * radius * 0.88;
                 ctx.fillRect(Math.round(x + Math.cos(a) * d), Math.round(y + Math.sin(a) * d), 4, 4);
@@ -374,19 +452,19 @@ export class GalaxyRenderer {
             ctx.beginPath();
             ctx.arc(x, y, radius, 0, Math.PI * 2);
             ctx.fill();
-            ctx.strokeStyle = 'rgba(255, 176, 32, 0.26)';
+            ctx.strokeStyle = 'rgba(255, 176, 32, 0.24)';
             ctx.setLineDash([3, 5]);
             ctx.stroke();
             ctx.setLineDash([]);
-            ctx.fillStyle = 'rgba(255, 176, 32, 0.24)';
-            for (let i = 0; i < 30; i++) {
+            ctx.fillStyle = 'rgba(255, 176, 32, 0.22)';
+            for (let i = 0; i < 24; i++) {
                 const a = ((seed + i * 97) % 360) * (Math.PI / 180);
                 const d = (((seed * 17 + i * 31) % 100) / 100) * radius * 0.88;
                 ctx.fillRect(Math.round(x + Math.cos(a) * d), Math.round(y + Math.sin(a) * d), 3, 3);
             }
         } else {
             const pulse = 0.8 + Math.sin(nowMs * 0.005) * 0.2;
-            ctx.strokeStyle = `rgba(110, 210, 255, ${0.26 * pulse})`;
+            ctx.strokeStyle = `rgba(140, 210, 240, ${0.24 * pulse})`;
             ctx.lineWidth = 1.5;
             ctx.beginPath();
             ctx.arc(x, y, radius, 0, Math.PI * 2);
@@ -404,7 +482,7 @@ export class GalaxyRenderer {
         ctx.lineWidth = 2;
         ctx.strokeRect(-s, -s, s * 2, s * 2);
         if (!collapsed) {
-            ctx.fillStyle = '#25144a';
+            ctx.fillStyle = '#251c33';
             ctx.fillRect(-5, -5, 10, 10);
             ctx.fillStyle = '#e5d4ff';
             ctx.fillRect(-2, -2, 4, 4);
@@ -418,7 +496,7 @@ export class GalaxyRenderer {
             if (!b.isOwn || !b.completed) continue;
             const def = BUILDING_MAP[b.defId];
             if (def?.sensorRange) {
-                ctx.strokeStyle = def.isActiveRadar ? 'rgba(255, 176, 32, 0.26)' : accent;
+                ctx.strokeStyle = def.isActiveRadar ? 'rgba(255, 176, 32, 0.35)' : accent;
                 ctx.globalAlpha = def.isActiveRadar ? 0.55 : 0.16;
                 ctx.lineWidth = 1.5;
                 ctx.setLineDash([8, 8]);
@@ -428,7 +506,7 @@ export class GalaxyRenderer {
             }
             if (def?.gravRange) {
                 ctx.strokeStyle = '#c478ff';
-                ctx.globalAlpha = 0.16;
+                ctx.globalAlpha = 0.18;
                 ctx.setLineDash([4, 10]);
                 ctx.beginPath();
                 ctx.arc(b.x, b.y, def.gravRange, 0, Math.PI * 2);
@@ -451,7 +529,7 @@ export class GalaxyRenderer {
             ctx.closePath();
             ctx.fill();
 
-            ctx.strokeStyle = msg.medium === 'grav_wave' ? 'rgba(196, 120, 255, 0.4)' : 'rgba(255, 176, 32, 0.4)';
+            ctx.strokeStyle = msg.medium === 'grav_wave' ? 'rgba(196, 120, 255, 0.42)' : 'rgba(255, 176, 32, 0.42)';
             ctx.lineWidth = 1;
             ctx.setLineDash([6, 6]);
             ctx.beginPath();
@@ -475,151 +553,192 @@ export class GalaxyRenderer {
         const isSelected = overlay.selectedStarId === star.id;
         const isHovered = overlay.hoveredStarId === star.id;
 
-        // 2.5D ecliptic elevation stem connecting 3D star position to 2D sector plane
         if (!isStrategic && Math.abs(elevOffset) > 4) {
             ctx.save();
-            ctx.strokeStyle = star.visibleOwnerColor ?? 'rgba(160, 190, 210, 0.35)';
-            ctx.globalAlpha = 0.45;
+            ctx.strokeStyle = star.visibleOwnerColor ?? 'rgba(170, 170, 170, 0.3)';
+            ctx.globalAlpha = 0.42;
             ctx.lineWidth = 1 / zoom;
             ctx.beginPath();
             ctx.moveTo(star.x, star.y);
             ctx.lineTo(drawX, drawY);
             ctx.stroke();
-            ctx.fillStyle = star.visibleOwnerColor ?? '#6d8299';
+            ctx.fillStyle = star.visibleOwnerColor ?? '#7a7a7a';
             ctx.fillRect(Math.round(star.x - 2), Math.round(star.y - 2), 4, 4);
             ctx.restore();
         }
 
         if (isStrategic) {
-            // Crisp simplified strategic icon
-            const s = star.isCoreworld ? 16 : 11;
+            const s = star.isCoreworld ? Math.max(12, 8 / zoom) : Math.max(6, 5 / zoom);
             ctx.save();
-            ctx.strokeStyle = star.destroyed ? '#555' : (star.visibleOwnerColor ?? (star.intelLevel === 'none' ? '#4a5a6a' : '#8aa2ba'));
-            ctx.fillStyle = star.destroyed ? '#1a1214' : (star.visibleOwnerColor ? star.visibleOwnerColor : '#121a22');
-            ctx.lineWidth = Math.max(1.5, 2 / zoom);
+            const starTint = star.starClass === 'yellow' ? '#ffd86b'
+                : star.starClass === 'blue' ? '#80d8ff'
+                : star.starClass === 'red' ? '#ff734d'
+                : star.starClass === 'pulsar' ? '#6beeff'
+                : '#ff9642';
+            ctx.strokeStyle = star.destroyed ? '#555' : (star.visibleOwnerColor ?? (star.intelLevel === 'none' ? '#585858' : starTint));
+            ctx.fillStyle = star.destroyed ? '#1c1818' : (star.visibleOwnerColor ?? (star.intelLevel === 'none' ? '#262626' : starTint));
+            ctx.lineWidth = Math.max(1.2, 1.8 / zoom);
             if (star.isCoreworld) {
                 ctx.strokeRect(drawX - s, drawY - s, s * 2, s * 2);
-                ctx.fillRect(drawX - 6, drawY - 6, 12, 12);
+                ctx.fillRect(drawX - s * 0.45, drawY - s * 0.45, s * 0.9, s * 0.9);
             } else {
-                ctx.fillRect(drawX - s / 2, drawY - s / 2, s, s);
-                ctx.strokeRect(drawX - s / 2, drawY - s / 2, s, s);
+                // 4-point pixel star cross in strategic view
+                ctx.fillRect(drawX - s * 0.4, drawY - s * 0.4, s * 0.8, s * 0.8);
+                if (star.visibleOwnerColor) {
+                    ctx.strokeRect(drawX - s * 0.85, drawY - s * 0.85, s * 1.7, s * 1.7);
+                }
+            }
+            if (isSelected || isHovered) {
+                ctx.strokeStyle = isSelected ? overlay.accentHex : '#ffffff';
+                ctx.strokeRect(drawX - s - 4, drawY - s - 4, (s + 4) * 2, (s + 4) * 2);
             }
             if (star.anomalyDetected) {
                 ctx.strokeStyle = '#ffb020';
-                ctx.strokeRect(drawX - s - 4, drawY - s - 4, (s + 4) * 2, (s + 4) * 2);
+                ctx.strokeRect(drawX - s - 3, drawY - s - 3, (s + 3) * 2, (s + 3) * 2);
             }
-            ctx.fillStyle = '#dce6f2';
-            ctx.font = `${Math.round(11 / zoom)}px "IBM Plex Mono", monospace`;
-            ctx.fillText(star.coord, drawX + s + 4, drawY + 4);
+            if (zoom >= 0.24 || isSelected || isHovered || star.isCoreworld) {
+                ctx.fillStyle = '#e0e0e0';
+                ctx.font = `${Math.round(10 / zoom)}px "IBM Plex Mono", monospace`;
+                ctx.fillText(star.coord, drawX + s + 4, drawY + 4);
+            }
             ctx.restore();
             return;
         }
 
-        // Mid & Micro scale: high-resolution pixel-art planet sprite
-        const sprite = getPlanetSprite(star.planetType, star.starClass, star.seed, star.destroyed, star.flattened2D);
-        const drawSize = isMicro ? 52 : 44;
+        // Mid & Micro scale: glowing pixel-art star with orbiting planets
+        const starSprite = getStarSprite(star.starClass, star.seed, star.destroyed, star.flattened2D);
+        const starDrawSize = isMicro ? 38 : 32;
+        const pCount = star.destroyed || star.flattened2D ? 0 : (star.planetCount ?? (star.starClass === 'black_hole' ? 0 : 2));
+
         ctx.save();
-        if (star.intelLevel === 'none') ctx.globalAlpha = 0.45;
-        ctx.drawImage(sprite, Math.round(drawX - drawSize / 2), Math.round(drawY - drawSize / 2), drawSize, drawSize);
+        if (star.intelLevel === 'none') ctx.globalAlpha = 0.5;
+
+        // Draw faint orbital tracks behind star
+        for (let i = 0; i < pCount; i++) {
+            const orbitR = 20 + i * 9;
+            ctx.strokeStyle = 'rgba(200, 200, 200, 0.14)';
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            ctx.ellipse(drawX, drawY, orbitR, orbitR * 0.78, 0, 0, Math.PI * 2);
+            ctx.stroke();
+        }
+
+        // Draw central star
+        ctx.drawImage(starSprite, Math.round(drawX - starDrawSize / 2), Math.round(drawY - starDrawSize / 2), starDrawSize, starDrawSize);
+
+        // Draw orbiting pixel-art planets
+        for (let i = 0; i < pCount; i++) {
+            const orbitR = 20 + i * 9;
+            const speed = (0.00055 - i * 0.00012) * (i % 2 === 0 ? 1 : -1);
+            const phase = ((star.seed + i * 137) % 628) / 100;
+            const ang = phase + nowMs * speed;
+            const px = drawX + Math.cos(ang) * orbitR;
+            const py = drawY + Math.sin(ang) * orbitR * 0.78;
+            const pType: PlanetType = i === 0
+                ? star.planetType
+                : SECONDARY_PLANETS[(star.seed + i * 3) % SECONDARY_PLANETS.length];
+            const pSprite = getMiniPlanetSprite(pType, star.seed + i * 19);
+            const ps = i === 0 ? (isMicro ? 14 : 12) : (isMicro ? 11 : 9);
+            ctx.drawImage(pSprite, Math.round(px - ps / 2), Math.round(py - ps / 2), ps, ps);
+        }
+
         ctx.globalAlpha = 1;
 
-        // Owner / Coreworld frame
+        const frameHalf = Math.max(22, 18 + pCount * 7);
         if (star.visibleOwnerColor) {
             ctx.strokeStyle = star.visibleOwnerColor;
-            ctx.lineWidth = star.isCoreworld ? 2.5 : 1.5;
-            const half = drawSize / 2 + 4;
-            ctx.strokeRect(Math.round(drawX - half), Math.round(drawY - half), half * 2, half * 2);
+            ctx.lineWidth = star.isCoreworld ? 2.2 : 1.4;
+            ctx.strokeRect(Math.round(drawX - frameHalf), Math.round(drawY - frameHalf), frameHalf * 2, frameHalf * 2);
             if (star.isCoreworld) {
-                const c = half + 4;
+                const c = frameHalf + 4;
                 ctx.strokeRect(Math.round(drawX - c), Math.round(drawY - c), c * 2, c * 2);
             }
         }
 
-        // Anomaly / Radar exposure alert brackets
         if (star.radarExposed || star.anomalyDetected) {
             const blink = Math.floor(nowMs / 450) % 2 === 0;
             ctx.strokeStyle = star.radarExposed ? '#ff4d5e' : '#ffb020';
             ctx.lineWidth = 1.5;
             if (blink) {
-                const r = drawSize / 2 + 9;
+                const r = frameHalf + 6;
                 ctx.strokeRect(Math.round(drawX - r), Math.round(drawY - r), r * 2, r * 2);
             }
         }
 
         if (isSelected || isHovered) {
-            ctx.strokeStyle = isSelected ? overlay.accentHex : '#dce6f2';
+            ctx.strokeStyle = isSelected ? overlay.accentHex : '#e6e6e6';
             ctx.lineWidth = 1.5 / Math.min(1, zoom);
-            const r = drawSize / 2 + 8;
+            const r = frameHalf + 5;
             ctx.strokeRect(Math.round(drawX - r), Math.round(drawY - r), r * 2, r * 2);
         }
 
         // Colony HP bar when owned & damaged
         if (star.ownerId && star.colonyHp < star.colonyMaxHp && !star.destroyed) {
-            const bw = 36;
+            const bw = 38;
             const ratio = Math.max(0, star.colonyHp / star.colonyMaxHp);
-            ctx.fillStyle = '#090e12';
-            ctx.fillRect(drawX - bw / 2, drawY - drawSize / 2 - 12, bw, 4);
+            ctx.fillStyle = '#121212';
+            ctx.fillRect(drawX - bw / 2, drawY - frameHalf - 10, bw, 4);
             ctx.fillStyle = star.visibleOwnerColor ?? '#39ff88';
-            ctx.fillRect(drawX - bw / 2, drawY - drawSize / 2 - 12, Math.round(bw * ratio), 4);
+            ctx.fillRect(drawX - bw / 2, drawY - frameHalf - 10, Math.round(bw * ratio), 4);
         }
 
         // Coordinate & concise tag
-        ctx.fillStyle = star.intelLevel === 'none' ? '#7a8a99' : '#e6f0f8';
+        ctx.fillStyle = star.intelLevel === 'none' ? '#7a7a7a' : '#e6e6e6';
         ctx.font = '600 11px "IBM Plex Mono", monospace';
-        ctx.fillText(star.coord, Math.round(drawX - 18), Math.round(drawY + drawSize / 2 + 14));
+        ctx.fillText(star.coord, Math.round(drawX - 18), Math.round(drawY + frameHalf + 13));
         if (star.isCoreworld) {
             ctx.fillStyle = star.visibleOwnerColor ?? overlay.accentHex;
             ctx.font = '700 9px "IBM Plex Mono", monospace';
-            ctx.fillText('CORE', Math.round(drawX - 12), Math.round(drawY - drawSize / 2 - 7));
+            ctx.fillText('CORE', Math.round(drawX - 12), Math.round(drawY - frameHalf - 6));
         } else if (star.planetType === 'megastructure' && star.intelLevel !== 'none') {
             ctx.fillStyle = '#2ee8ff';
             ctx.font = '700 9px "IBM Plex Mono", monospace';
-            ctx.fillText('MEGA', Math.round(drawX - 12), Math.round(drawY - drawSize / 2 - 7));
+            ctx.fillText('MEGA', Math.round(drawX - 12), Math.round(drawY - frameHalf - 6));
         } else if (star.starClass === 'black_hole') {
             ctx.fillStyle = '#ff9840';
             ctx.font = '700 9px "IBM Plex Mono", monospace';
-            ctx.fillText('BH', Math.round(drawX - 6), Math.round(drawY - drawSize / 2 - 7));
+            ctx.fillText('BH', Math.round(drawX - 6), Math.round(drawY - frameHalf - 6));
         }
         ctx.restore();
     }
 
-    private drawBuilding(ctx: CanvasRenderingContext2D, b: VisibleBuilding, isStrategic: boolean, selected: boolean, zoom: number): void {
+    private drawBuilding(ctx: CanvasRenderingContext2D, b: VisibleBuilding, bx: number, by: number, isStrategic: boolean, selected: boolean, zoom: number): void {
         const def = BUILDING_MAP[b.defId];
-        const s = isStrategic ? 6 : 8;
+        const s = isStrategic ? 6 : 7;
         ctx.save();
-        ctx.fillStyle = b.completed ? b.visibleColor : '#121820';
+        ctx.fillStyle = b.completed ? b.visibleColor : '#1a1a1a';
         ctx.strokeStyle = selected ? '#ffffff' : b.visibleColor;
-        ctx.lineWidth = selected ? 2 / Math.min(1, zoom) : 1.5;
+        ctx.lineWidth = selected ? 2 / Math.min(1, zoom) : 1.4;
 
         if (!b.completed) ctx.setLineDash([3, 2]);
-        ctx.fillRect(Math.round(b.x - s), Math.round(b.y - s), s * 2, s * 2);
-        ctx.strokeRect(Math.round(b.x - s), Math.round(b.y - s), s * 2, s * 2);
+        ctx.fillRect(Math.round(bx - s), Math.round(by - s), s * 2, s * 2);
+        ctx.strokeRect(Math.round(bx - s), Math.round(by - s), s * 2, s * 2);
         ctx.setLineDash([]);
 
         if (!isStrategic) {
-            ctx.fillStyle = '#040709';
-            ctx.fillRect(Math.round(b.x - 3), Math.round(b.y - 3), 6, 6);
+            ctx.fillStyle = '#0a0a0a';
+            ctx.fillRect(Math.round(bx - 3), Math.round(by - 3), 6, 6);
             ctx.fillStyle = def?.isSuperweapon ? '#ff4d5e' : '#ffffff';
-            ctx.fillRect(Math.round(b.x - 1), Math.round(b.y - 1), 2, 2);
+            ctx.fillRect(Math.round(bx - 1), Math.round(by - 1), 2, 2);
 
             if (!b.completed) {
                 const ratio = b.apProgress / Math.max(1, b.apRequired);
-                ctx.fillStyle = '#090e12';
-                ctx.fillRect(b.x - 12, b.y - s - 7, 24, 3);
+                ctx.fillStyle = '#121212';
+                ctx.fillRect(bx - 12, by - s - 7, 24, 3);
                 ctx.fillStyle = '#ffb020';
-                ctx.fillRect(b.x - 12, b.y - s - 7, Math.round(24 * ratio), 3);
+                ctx.fillRect(bx - 12, by - s - 7, Math.round(24 * ratio), 3);
             } else if (b.prodQueue.length > 0) {
                 const item = b.prodQueue[0];
                 const ratio = 1 - item.remainingSec / Math.max(0.1, item.totalSec);
-                ctx.fillStyle = '#090e12';
-                ctx.fillRect(b.x - 12, b.y - s - 7, 24, 3);
+                ctx.fillStyle = '#121212';
+                ctx.fillRect(bx - 12, by - s - 7, 24, 3);
                 ctx.fillStyle = '#2ee8ff';
-                ctx.fillRect(b.x - 12, b.y - s - 7, Math.round(24 * ratio), 3);
+                ctx.fillRect(bx - 12, by - s - 7, Math.round(24 * ratio), 3);
             }
             if (zoom >= 0.85) {
-                ctx.fillStyle = '#cdd9e5';
+                ctx.fillStyle = '#d4d4d4';
                 ctx.font = '600 9px "IBM Plex Mono", monospace';
-                ctx.fillText(def?.shortName ?? b.defId, b.x - 16, b.y + s + 10);
+                ctx.fillText(def?.shortName ?? b.defId, bx - 16, by + s + 10);
             }
         }
         ctx.restore();
@@ -627,23 +746,36 @@ export class GalaxyRenderer {
 
     private drawShip(ctx: CanvasRenderingContext2D, ship: VisibleShip, isStrategic: boolean, isMicro: boolean, selected: boolean, zoom: number): void {
         ctx.save();
-        // Order vector line for selected own ships
+        // Full queued waypoint vector chain for selected own ships
         if (selected && ship.order && ship.order.type !== 'idle') {
+            const chain = [ship.order, ...(ship.orderQueue ?? [])];
             ctx.strokeStyle = ship.order.type.startsWith('attack') ? '#ff4d5e' : ship.visibleColor;
-            ctx.globalAlpha = 0.6;
-            ctx.lineWidth = 1.2 / Math.min(1, zoom);
-            ctx.setLineDash([5 / zoom, 4 / zoom]);
+            ctx.globalAlpha = 0.72;
+            ctx.lineWidth = Math.max(1, 1.3 / Math.min(1, zoom));
+            ctx.setLineDash([5 / Math.max(0.25, zoom), 4 / Math.max(0.25, zoom)]);
             ctx.beginPath();
             ctx.moveTo(ship.x, ship.y);
-            ctx.lineTo(ship.order.x, ship.order.y);
+            for (const step of chain) {
+                ctx.lineTo(step.x, step.y);
+            }
             ctx.stroke();
             ctx.setLineDash([]);
+
+            const markerR = Math.max(3, 3.5 / Math.min(1, zoom));
+            chain.forEach((step, idx) => {
+                ctx.fillStyle = step.type.startsWith('attack') ? '#ff4d5e' : ship.visibleColor;
+                ctx.fillRect(step.x - markerR, step.y - markerR, markerR * 2, markerR * 2);
+                if (chain.length > 1) {
+                    ctx.fillStyle = '#ffffff';
+                    ctx.font = `700 ${Math.max(9, Math.round(10 / Math.min(1, zoom)))}px "IBM Plex Mono", monospace`;
+                    ctx.fillText(String(idx + 1), step.x + markerR + 2, step.y + 3);
+                }
+            });
             ctx.globalAlpha = 1;
         }
 
         if (isStrategic || ship.intelOnly) {
-            // Strategic diamond icon
-            const r = Math.max(5, 6 / zoom);
+            const r = Math.max(5, 5.5 / zoom);
             ctx.translate(ship.x, ship.y);
             ctx.fillStyle = ship.intelOnly ? '#ffb020' : ship.visibleColor;
             ctx.beginPath();
@@ -675,7 +807,6 @@ export class GalaxyRenderer {
             ctx.strokeRect(-14, -14, 28, 28);
         }
 
-        // IFF-off stealth indicator on own ships
         if (ship.isOwn && !ship.iffOn) {
             ctx.strokeStyle = '#ffb020';
             ctx.setLineDash([2, 2]);
@@ -683,10 +814,9 @@ export class GalaxyRenderer {
             ctx.setLineDash([]);
         }
 
-        // HP & shield bars at micro/selected view
         if (isMicro || selected || ship.hp < ship.maxHp) {
             const bw = 22;
-            ctx.fillStyle = '#090e12';
+            ctx.fillStyle = '#121212';
             ctx.fillRect(-bw / 2, -18, bw, 3);
             ctx.fillStyle = ship.visibleColor;
             ctx.fillRect(-bw / 2, -18, Math.round(bw * Math.max(0, ship.hp / ship.maxHp)), 3);
@@ -702,46 +832,61 @@ export class GalaxyRenderer {
         const ctx = canvas.getContext('2d')!;
         const w = canvas.width;
         const h = canvas.height;
-        const worldW = getWorldWidth();
-        const worldH = getWorldHeight();
+        const mapSize = view.settings.mapSize || CONFIG.GALAXY.DEFAULT_MAP_SIZE;
+        const worldW = getWorldWidth(mapSize);
+        const worldH = getWorldHeight(mapSize);
         const sx = w / worldW;
         const sy = h / worldH;
 
-        ctx.fillStyle = '#04080a';
-        ctx.fillRect(0, 0, w, h);
+        const now = performance.now();
+        const cacheKey = `${mapSize}_${view.stars.length}_${view.turn}_${accentHex}_${w}x${h}`;
+        if (!this.minimapCache || this.minimapCacheKey !== cacheKey || now - this.minimapLastBuildMs > 400) {
+            if (!this.minimapCache) this.minimapCache = document.createElement('canvas');
+            this.minimapCache.width = w;
+            this.minimapCache.height = h;
+            const mctx = this.minimapCache.getContext('2d')!;
+            mctx.fillStyle = '#0d0d0d';
+            mctx.fillRect(0, 0, w, h);
 
-        // Sector grid
-        ctx.strokeStyle = accentHex;
-        ctx.globalAlpha = 0.22;
-        ctx.lineWidth = 1;
-        for (let c = 1; c < CONFIG.GALAXY.SECTOR_COLS; c++) {
-            const x = Math.round(c * CONFIG.GALAXY.SECTOR_SIZE * sx) + 0.5;
-            ctx.beginPath();
-            ctx.moveTo(x, 0);
-            ctx.lineTo(x, h);
-            ctx.stroke();
-        }
-        for (let r = 1; r < CONFIG.GALAXY.SECTOR_ROWS; r++) {
-            const y = Math.round(r * CONFIG.GALAXY.SECTOR_SIZE * sy) + 0.5;
-            ctx.beginPath();
-            ctx.moveTo(0, y);
-            ctx.lineTo(w, y);
-            ctx.stroke();
-        }
-        ctx.globalAlpha = 1;
+            const gridStride = mapSize > 36 ? 10 : mapSize > 18 ? 6 : 3;
+            mctx.strokeStyle = accentHex;
+            mctx.globalAlpha = 0.2;
+            mctx.lineWidth = 1;
+            for (let c = gridStride; c < mapSize; c += gridStride) {
+                const x = Math.round(c * CONFIG.GALAXY.SECTOR_SIZE * sx) + 0.5;
+                mctx.beginPath();
+                mctx.moveTo(x, 0);
+                mctx.lineTo(x, h);
+                mctx.stroke();
+            }
+            for (let r = gridStride; r < mapSize; r += gridStride) {
+                const y = Math.round(r * CONFIG.GALAXY.SECTOR_SIZE * sy) + 0.5;
+                mctx.beginPath();
+                mctx.moveTo(0, y);
+                mctx.lineTo(w, y);
+                mctx.stroke();
+            }
+            mctx.globalAlpha = 1;
 
-        for (const t of view.terrain) {
-            ctx.fillStyle = t.kind === 'nebula' ? 'rgba(46,232,255,0.16)' : t.kind === 'dust' ? 'rgba(255,176,32,0.16)' : 'rgba(125,232,255,0.22)';
-            ctx.beginPath();
-            ctx.arc(t.x * sx, t.y * sy, Math.max(2, t.radius * sx), 0, Math.PI * 2);
-            ctx.fill();
+            for (const t of view.terrain) {
+                mctx.fillStyle = t.kind === 'nebula' ? 'rgba(72,210,200,0.16)' : t.kind === 'dust' ? 'rgba(255,176,32,0.16)' : 'rgba(140,210,240,0.2)';
+                mctx.beginPath();
+                mctx.arc(t.x * sx, t.y * sy, Math.max(1.5, t.radius * sx), 0, Math.PI * 2);
+                mctx.fill();
+            }
+
+            const dotSz = mapSize > 45 ? 1 : 2;
+            for (const s of view.stars) {
+                mctx.fillStyle = s.destroyed ? '#444444' : (s.visibleOwnerColor ?? (s.intelLevel === 'none' ? '#444444' : '#969696'));
+                const sz = s.isCoreworld ? Math.max(3, dotSz + 2) : dotSz;
+                mctx.fillRect(Math.round(s.x * sx - sz / 2), Math.round(s.y * sy - sz / 2), sz, sz);
+            }
+
+            this.minimapCacheKey = cacheKey;
+            this.minimapLastBuildMs = now;
         }
 
-        for (const s of view.stars) {
-            ctx.fillStyle = s.destroyed ? '#444' : (s.visibleOwnerColor ?? (s.intelLevel === 'none' ? '#3d4c5c' : '#8aa2ba'));
-            const sz = s.isCoreworld ? 4 : 2;
-            ctx.fillRect(Math.round(s.x * sx - sz / 2), Math.round(s.y * sy - sz / 2), sz, sz);
-        }
+        ctx.drawImage(this.minimapCache, 0, 0);
 
         for (const u of view.ships) {
             ctx.fillStyle = u.intelOnly ? '#ffb020' : u.visibleColor;
@@ -753,7 +898,6 @@ export class GalaxyRenderer {
             ctx.fillRect(Math.round(p.x * sx - 1), Math.round(p.y * sy - 1), 3, 3);
         }
 
-        // Camera viewport rectangle
         const mainRect = mainCanvas.getBoundingClientRect();
         const vw = (mainRect.width / cam.zoom) * sx;
         const vh = (mainRect.height / cam.zoom) * sy;
@@ -761,7 +905,7 @@ export class GalaxyRenderer {
         const vy = cam.y * sy - vh / 2;
         ctx.strokeStyle = accentHex;
         ctx.lineWidth = 1;
-        ctx.strokeRect(Math.round(vx) + 0.5, Math.round(vy) + 0.5, Math.round(vw), Math.round(vh));
+        ctx.strokeRect(Math.round(vx) + 0.5, Math.round(vy) + 0.5, Math.max(4, Math.round(vw)), Math.max(4, Math.round(vh)));
     }
 }
 
