@@ -1,0 +1,285 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="description" content="A game about obscure facts, true or false">
+    <meta name="author" content="Bowserinator">
+    <meta name="theme-color" content="#1f1040">
+    <meta property="og:type" content="website">
+    <meta property="og:site_name" content="Hellomouse Games">
+    <meta property="og:title" content="Fact or Fiction? - Hellomouse Games">
+    <meta property="og:description" content="A game about obscure facts, true or false">
+    <meta property="og:image" content="https://games.hellomouse.net/fact_or_fiction/img/thumbnail.png">
+    <meta property="og:image:width" content="560">
+    <meta property="og:image:height" content="300">
+    <meta property="og:image:alt" content="Fact or Fiction?">
+    <meta property="og:url" content="https://games.hellomouse.net/fact_or_fiction/">
+    <meta name="twitter:card" content="summary_large_image">
+    <meta name="twitter:title" content="Fact or Fiction? - Hellomouse Games">
+    <meta name="twitter:description" content="A game about obscure facts, true or false">
+    <meta name="twitter:image" content="https://games.hellomouse.net/fact_or_fiction/img/thumbnail.png">
+    <title>Fact or Fiction?</title>
+    <link rel="icon" href="/favicon.ico">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Bungee&family=Fredoka:wght@500;600;700&family=Nunito:wght@600;700;800&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="css/index.css">
+    <script src="/shared/js/index.js" defer></script>
+    <script src="js/game.js" type="module"></script>
+</head>
+<body data-phase="lobby">
+    <div class="bg-stage" aria-hidden="true">
+        <div class="bg-rays"></div>
+        <div class="bg-dots"></div>
+        <span class="bg-float f1">?</span>
+        <span class="bg-float f2">!</span>
+        <span class="bg-float f3">★</span>
+        <span class="bg-float f4">✓</span>
+        <span class="bg-float f5">✕</span>
+        <span class="bg-float f6">?</span>
+        <span class="bg-float f7">◆</span>
+        <span class="bg-float f8">★</span>
+    </div>
+
+    <canvas id="confetti-canvas" aria-hidden="true"></canvas>
+    <p id="disconnect-banner" role="alert" hidden></p>
+
+    <nav class="top-nav" aria-label="Game navigation">
+        <a href="/" class="nav-pill">← Games</a>
+        <div class="nav-spacer"></div>
+        <button id="mute-button" type="button" class="nav-pill nav-icon" aria-label="Toggle sound" aria-pressed="false">🔊</button>
+        <button id="rules-button" type="button" class="nav-pill nav-rules">Rules</button>
+    </nav>
+
+    <main class="shell">
+        <section id="screen-lobby" aria-label="Lobby">
+            <header class="logo-wrap">
+                <h1 class="game-logo">
+                    <span class="logo-fact">FACT</span>
+                    <span class="logo-or">OR</span>
+                    <span class="logo-fiction">FICTION?</span>
+                </h1>
+            </header>
+
+            <div class="lobby-grid">
+                <section class="panel panel-players">
+                    <ul id="lobby-players" class="player-grid"></ul>
+
+                    <form id="username-form" class="inline-form">
+                        <input id="username-input" maxlength="16" pattern="[A-Za-z0-9_]+" placeholder="Name" aria-label="Name" required autocomplete="nickname">
+                        <button type="submit" class="btn btn-teal btn-sm">Save</button>
+                    </form>
+
+                    <div class="inline-form" id="invite-row">
+                        <input id="invite-input" readonly aria-label="Invite link">
+                        <button id="copy-invite" type="button" class="btn btn-gold btn-sm">Copy</button>
+                    </div>
+
+                    <button id="new-room-button" type="button" class="btn btn-coral btn-full" hidden>New room</button>
+                </section>
+
+                <section class="panel panel-setup">
+                    <div class="character-grid" id="character-picker" role="radiogroup" aria-label="Character"></div>
+
+                    <div class="settings-list">
+                        <div class="setting-row">
+                            <span class="setting-key" id="write-time-label">Write</span>
+                            <div id="write-time-options" class="chip-group" role="radiogroup" aria-labelledby="write-time-label"></div>
+                        </div>
+                        <div class="setting-row">
+                            <span class="setting-key" id="question-count-label">Facts</span>
+                            <div id="question-count-options" class="chip-group" role="radiogroup" aria-labelledby="question-count-label"></div>
+                        </div>
+                        <div class="setting-row">
+                            <span class="setting-key" id="guess-time-label">Guess</span>
+                            <div id="guess-time-options" class="chip-group" role="radiogroup" aria-labelledby="guess-time-label"></div>
+                        </div>
+                        <div class="setting-row setting-theme">
+                            <input id="theme-input" type="text" placeholder="Optional suggested theme for facts..." aria-label="Suggested theme">
+                        </div>
+                    </div>
+
+                    <div class="lobby-actions">
+                        <button id="ready-button" type="button" class="btn btn-teal btn-lg btn-full">Ready!</button>
+                        <button id="start-button" type="button" class="btn btn-gold btn-lg btn-full" hidden>Start!</button>
+                        <p id="start-status" class="status-pill" role="status"></p>
+                    </div>
+                </section>
+            </div>
+        </section>
+
+        <section id="screen-writing" aria-label="Write your fact" hidden>
+            <header class="phase-header">
+                <h2 class="phase-title">Write your fact!</h2>
+                <p id="writing-theme" class="theme-banner" hidden></p>
+                <div class="timer-bar-wrap">
+                    <div class="timer-track"><div id="writing-progress-fill" class="timer-fill"></div></div>
+                    <span id="writing-timer" class="timer-badge">3:00</span>
+                </div>
+            </header>
+
+            <div id="writing-editor" class="fact-card">
+                <div class="fact-progress-head"><span id="fact-progress-pill" class="stage-pill">1 / 2</span></div>
+                <textarea id="fact-input" rows="4" placeholder="An obscure fact..." aria-label="Fact"></textarea>
+                <div class="textarea-meta">
+                    <span id="fact-char-count">0/240</span>
+                </div>
+                <div class="tf-toggle" role="group" aria-label="True or False">
+                    <button id="mark-false" type="button" class="btn btn-choice btn-false" aria-pressed="false">FALSE</button>
+                    <button id="mark-true" type="button" class="btn btn-choice btn-true" aria-pressed="false">TRUE</button>
+                </div>
+                <button id="submit-facts" type="button" class="btn btn-gold btn-lg btn-full" disabled>Submit!</button>
+            </div>
+
+            <div id="writing-waiting" class="fact-card waiting-card" hidden>
+                <div class="waiting-icon" aria-hidden="true">✓</div>
+                <h3 class="waiting-title">All sent!</h3>
+            </div>
+
+            <div id="writing-roster" class="mini-roster"></div>
+        </section>
+
+        <section id="screen-stage" aria-label="Game stage" hidden>
+            <header class="stage-bar">
+                <span id="stage-counter" class="stage-pill">1 / 1</span>
+                <span id="stage-author" class="stage-author-pill" hidden></span>
+                <div class="timer-track"><div id="stage-progress-fill" class="timer-fill"></div></div>
+                <span id="stage-timer" class="timer-badge">15</span>
+            </header>
+
+            <div id="stage-intro" class="intro-card" hidden>
+                <span id="intro-badge" class="intro-badge">FACT 1 OF 4</span>
+                <p id="intro-sub" class="intro-sub">Get ready...</p>
+                <button id="intro-skip" type="button" class="btn btn-gold btn-sm" hidden>Go!</button>
+            </div>
+
+            <div id="stage-guessing" class="stage-panel" hidden>
+                <div class="fact-card stage-fact">
+                    <p id="guess-fact-text" class="fact-quote"></p>
+                </div>
+
+                <div id="guess-choices">
+                    <p class="prompt-line">Is this fact:</p>
+                    <div class="tf-toggle tf-big">
+                        <button id="guess-false" type="button" class="btn btn-choice btn-false btn-xl">FALSE</button>
+                        <button id="guess-true" type="button" class="btn btn-choice btn-true btn-xl">TRUE</button>
+                    </div>
+                </div>
+
+                <div id="guess-locked" class="locked-banner" hidden>
+                    <span id="guess-locked-choice" class="locked-pill">TRUE</span>
+                </div>
+
+                <div id="guess-waiting" class="wait-counter" hidden>
+                    <span id="guess-wait-count">0 / 0</span>
+                </div>
+
+                <div id="guess-author-wait" class="author-wait-card" hidden>
+                    <span class="author-tag">YOUR FACT</span>
+                    <span id="author-wait-count" class="author-count">0 / 0</span>
+                </div>
+
+                <div id="guess-roster" class="mini-roster"></div>
+            </div>
+
+            <div id="stage-objection" class="stage-panel objection-panel" hidden>
+                <div class="objection-burst">OBJECTION!</div>
+                <div id="objection-raiser" class="objection-raiser"></div>
+                <div class="fact-card stage-fact objection-fact">
+                    <p id="objection-fact-text" class="fact-quote"></p>
+                    <span id="objection-claim" class="claim-pill" hidden></span>
+                </div>
+                <div id="objection-votes-buttons" class="tf-toggle tf-big">
+                    <button id="vote-keep-button" type="button" class="btn btn-choice btn-true btn-xl" aria-pressed="false">KEEP</button>
+                    <button id="vote-flip-button" type="button" class="btn btn-choice btn-false btn-xl" aria-pressed="false">FLIP IT!</button>
+                </div>
+                <p id="objection-wait" class="status-pill" hidden>Voting...</p>
+                <p id="objection-tally" class="tally-pill">Keep 0 · Flip 0</p>
+            </div>
+
+            <div id="stage-reveal" class="stage-panel reveal-panel" hidden>
+                <div class="fact-card stage-fact reveal-fact">
+                    <p id="reveal-fact-text" class="fact-quote"></p>
+                    <div id="reveal-stamp" class="verdict-stamp">TRUE!</div>
+                    <div class="reveal-flags">
+                        <span id="reveal-overruled" class="flag-pill flag-overruled" hidden></span>
+                        <span id="reveal-upheld" class="flag-pill flag-upheld" hidden>UPHELD</span>
+                        <span id="reveal-fooled" class="flag-pill flag-fooled" hidden></span>
+                    </div>
+                </div>
+
+                <div id="reveal-grid" class="reveal-grid"></div>
+
+                <div class="stage-actions">
+                    <button id="objection-reveal-button" type="button" class="btn btn-objection">OBJECTION!</button>
+                    <button id="next-question-button" type="button" class="btn btn-gold btn-lg" hidden>Next →</button>
+                </div>
+            </div>
+        </section>
+
+        <section id="screen-results" aria-label="Results" hidden>
+            <header class="phase-header">
+                <h2 class="phase-title">Results!</h2>
+            </header>
+
+            <div id="podium" class="podium"></div>
+
+            <div class="results-columns">
+                <section class="panel panel-leaderboard">
+                    <ol id="leaderboard-list" class="leaderboard-list"></ol>
+                    <div class="results-actions">
+                        <button id="gif-all-button" type="button" class="btn btn-teal btn-full">Download Replay GIF</button>
+                        <button id="back-lobby-button" type="button" class="btn btn-gold btn-full" hidden>Back to Lobby</button>
+                    </div>
+                    <div id="gif-progress" class="gif-progress" hidden>
+                        <div class="gif-progress-track"><div id="gif-progress-fill" class="gif-progress-fill"></div></div>
+                        <span id="gif-progress-label">0%</span>
+                    </div>
+                </section>
+
+                <section id="replay-section" class="panel panel-replay" hidden>
+                    <div class="replay-head">
+                        <span id="replay-counter" class="stage-pill">1 / 1</span>
+                        <span id="replay-author" class="stage-author-pill"></span>
+                        <button id="gif-one-button" type="button" class="btn btn-gold btn-sm">GIF</button>
+                    </div>
+
+                    <div id="replay-card" class="fact-card replay-fact">
+                        <p id="replay-text" class="fact-quote"></p>
+                        <div id="replay-stamp" class="verdict-stamp">TRUE</div>
+                        <div class="reveal-flags">
+                            <span id="replay-overruled" class="flag-pill flag-overruled" hidden></span>
+                            <span id="replay-fooled" class="flag-pill flag-fooled" hidden></span>
+                        </div>
+                    </div>
+
+                    <div id="replay-guesses" class="reaction-strip"></div>
+
+                    <div class="replay-controls">
+                        <button id="replay-prev" type="button" class="btn btn-purple btn-sm" aria-label="Previous">◀</button>
+                        <button id="replay-toggle" type="button" class="btn btn-teal btn-sm" aria-label="Play or pause">▶</button>
+                        <button id="replay-next" type="button" class="btn btn-purple btn-sm" aria-label="Next">▶▶</button>
+                    </div>
+                    <div id="replay-dots" class="replay-dots"></div>
+                </section>
+            </div>
+        </section>
+    </main>
+
+    <div id="notice" class="toast" role="alert" hidden></div>
+
+    <dialog id="rules-modal" aria-labelledby="rules-title">
+        <h2 id="rules-title">Fact or Fiction?</h2>
+        <ul class="rules-list">
+            <li>Write obscure facts and mark each <strong>TRUE</strong> or <strong>FALSE</strong>.</li>
+            <li>Guess everyone else's facts before time runs out.</li>
+            <li><strong>+10</strong> for each correct guess.</li>
+            <li><strong>+10 bonus</strong> if you're the only one right.</li>
+            <li><strong>+1</strong> for each player your fact fools.</li>
+            <li>Once the answer is revealed, hit <strong>OBJECTION!</strong> for a 20s vote to flip it.</li>
+        </ul>
+        <button id="rules-close" type="button" class="btn btn-gold btn-full">Got it!</button>
+    </dialog>
+</body>
+</html>
